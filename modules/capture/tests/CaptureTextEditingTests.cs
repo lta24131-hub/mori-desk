@@ -97,7 +97,7 @@ static class CaptureTextEditingTests {
             for(int i=0;i<100;i++)Call(window,"Redo");check(surface.Marks.Single()==mark&&mark.TextFontSize==boundedSize+1&&History(window)==100,"bounded edit history redoes in order without mixing an older annotation-removal stack");
             HighDpi(image,check);
             ResizeGeometry(check);
-            ThemeEditor(image,check);
+            InlineEditor(image,check);
             WritePreview(image);
         }finally{window.Close();AppState.Settings=preferences;}
         check(surface.SelectedText==null&&surface.EditingText==null&&Editor(window)==null&&History(window)==0&&surface.Image==null,"closing capture releases text editor, selection, gesture history and screenshot references");
@@ -177,36 +177,65 @@ static class CaptureTextEditingTests {
             check(ink>100,"200% exported text appears at its translated physical-pixel bounds with original annotation color");
         }finally{window.Close();}
     }
-    static double Luminance(Color color){Func<byte,double> channel=value=>{double v=value/255.0;return v<=.04045?v/12.92:Math.Pow((v+.055)/1.055,2.4);};return .2126*channel(color.R)+.7152*channel(color.G)+.0722*channel(color.B);}
-    static double Contrast(Color a,Color b){double x=Luminance(a),y=Luminance(b);return (Math.Max(x,y)+.05)/(Math.Min(x,y)+.05);}
-    static int ThemeSubscriptions(CaptureWindow window){var changed=(Delegate)typeof(Mori.Theme).GetField("Changed",BindingFlags.Static|BindingFlags.NonPublic).GetValue(null);return changed==null?0:changed.GetInvocationList().Count(callback=>ReferenceEquals(callback.Target,window));}
-    static void ThemeEditor(BitmapSource image,Action<bool,string> check){
+    static Size LayoutEditor(TextBox editor){
+        editor.ApplyTemplate();
+        // The hidden window has no presentation source to rerun its Canvas layout.
+        // WPF's text view can invalidate its parent's desired size during the first
+        // arrange. Give it the slot a visible Canvas would assign on the next pass.
+        for(int pass=0;pass<2;pass++){
+            editor.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
+            editor.Arrange(new Rect(new Point(),editor.DesiredSize));
+            editor.UpdateLayout();
+        }
+        return editor.RenderSize;
+    }
+    static int EditorInkPixels(TextBox editor,Size size){
+        int w=Math.Max(1,(int)Math.Ceiling(size.Width)),h=Math.Max(1,(int)Math.Ceiling(size.Height));
+        var visual=new DrawingVisual();
+        using(var dc=visual.RenderOpen())dc.DrawRectangle(new VisualBrush(editor),null,new Rect(new Point(),size));
+        var frame=new RenderTargetBitmap(w,h,96,96,PixelFormats.Pbgra32);frame.Render(visual);
+        var pixels=new byte[w*h*4];frame.CopyPixels(pixels,w*4,0);
+        int count=0;for(int i=3;i<pixels.Length;i+=4)if(pixels[i]!=0)count++;
+        return count;
+    }
+    static void InlineEditor(BitmapSource image,Action<bool,string> check){
         var app=Application.Current??new Application();var shutdown=app.ShutdownMode;app.ShutdownMode=ShutdownMode.OnExplicitShutdown;
         var savedResources=app.Resources.Keys.Cast<object>().ToDictionary(key=>key,key=>app.Resources[key]);string oldMode=Mori.Theme.Current;var window=new CaptureWindow(new Snapshot {Image=image,Bounds=new System.Drawing.Rectangle(0,0,600,400)});
         var surface=((Grid)window.Content).Children.OfType<ScreenshotSurface>().Single();surface.Measure(new Size(600,400));surface.Arrange(new Rect(0,0,600,400));surface.Selection=new Rect(20,20,560,350);
-        var mark=new Annotation {Kind="text",Text="主题文字 / Theme",Start=new Point(80,100),Width=6.4,Color="#EF4444"};surface.Marks.Add(mark);
         try{
-            Call(window,"SetTool","text");window.BeginPointer(Body(mark),2);var editor=Editor(window);var initial=surface.Export();string color=mark.Color;
-            check(ThemeSubscriptions(window)==1,"an open text editor has exactly one live-theme listener");
+            Call(window,"SetTool","text");
             foreach(string mode in new[]{"light","dark"}){
-                Mori.Theme.Set(mode);editor.Measure(new Size(400,100));editor.Arrange(new Rect(0,0,400,100));editor.UpdateLayout();
-                var expected=((SolidColorBrush)Mori.Theme.Brush("Surface")).Color;
-                foreach(string ink in new[]{"#EF4444","#FFFFFF","#000000","#777777"}){
-                    Call(window,"ApplyAnnotationColor",ink);
-                    var foreground=((SolidColorBrush)editor.Foreground).Color;var background=((SolidColorBrush)editor.Background).Color;
-                    check(editor.FontSize==32&&foreground==(Color)ColorConverter.ConvertFromString(ink),mode+" live text-color change keeps the exact chosen annotation ink: "+ink);
-                    check(foreground.A==255&&background.A==255&&Contrast(foreground,background)>=4.5,mode+" text editor adapts its backing for readable 4.5:1 contrast: "+ink);
-                    check(Contrast(foreground,expected)<4.5||background==expected,mode+" text editor prefers the current theme surface whenever its contrast is sufficient: "+ink);
-                    check(mark.Color==color&&mark.Text=="主题文字 / Theme"&&Pixels(initial,surface.Export()),mode+" pending color and theme changes never recolor the original annotation or exported pixels: "+ink);
-                }
+                Mori.Theme.Set(mode);window.BeginPointer(new Point(100,80));var empty=Editor(window);
+                var initialSize=LayoutEditor(empty);
+                check(initialSize.Width<=16&&EditorInkPixels(empty,initialSize)==0,mode+" empty inline editor leaves the screenshot pixels visible and only reserves room for the caret: "+initialSize);
+                var host=empty.Template.FindName("PART_ContentHost",empty) as ScrollViewer;
+                check(host!=null&&empty.Cursor==Cursors.IBeam&&empty.FocusVisualStyle==null,mode+" inline input retains the native text host and I-beam without focus chrome");
+                empty.Text="字";var shortSize=LayoutEditor(empty);int ink=EditorInkPixels(empty,shortSize);
+                string geometry=string.Format(CultureInfo.InvariantCulture," empty={0} short={1} desired={2} available={3}..{4} font={5} pixels={6} host={7} lines={8} scrollExtent={9} visible={10} valid={11}/{12}",
+                    initialSize,shortSize,empty.DesiredSize,empty.MinWidth,empty.MaxWidth,empty.FontSize,ink,host.RenderSize,empty.LineCount,host.ExtentWidth,empty.IsVisible,empty.IsMeasureValid,empty.IsArrangeValid);
+                check(shortSize.Width>12&&shortSize.Width<72&&ink>0,mode+" typing one character grows only the caption, leaving the rest of the image free for clicks."+geometry);
+                empty.Clear();check(LayoutEditor(empty).Width<=16,mode+" removing text shrinks the interactive area immediately");
+                Call(window,"CancelText");
             }
-            Call(window,"ApplyAnnotationColor","#FFFFFF");Mori.Theme.Set("light");var lightBacking=((SolidColorBrush)editor.Background).Color;Mori.Theme.Set("dark");var darkBacking=((SolidColorBrush)editor.Background).Color;
-            check(lightBacking!=darkBacking&&darkBacking==((SolidColorBrush)Mori.Theme.Brush("Surface")).Color&&Contrast(Colors.White,lightBacking)>=4.5,"theme changes immediately refresh an existing white-ink editor without recoloring the text");
-            Call(window,"CancelText");check(mark.Color==color&&surface.SelectedText==mark&&ThemeSubscriptions(window)==0,"cancelling the themed editor preserves annotation color and releases its theme listener");
-            window.BeginPointer(Body(mark),2);editor=Editor(window);check(((SolidColorBrush)editor.Foreground).Color==(Color)ColorConverter.ConvertFromString(color),"reopening text uses its annotation ink rather than the last uncommitted toolbar color");
+            var point=new Point(415,300);window.BeginPointer(point);var editor=Editor(window);
+            string caption=new string('字',24)+"\nSecond line";editor.Text=caption;
+            Size wrapped=LayoutEditor(editor);double wrap=surface.Selection.Right-point.X,originY=Canvas.GetTop(editor);
+            check(wrapped.Width<=wrap+4&&wrapped.Height>editor.FontSize*2&&originY+wrapped.Height<=surface.Selection.Bottom+.01,"multiline text wraps inside the right edge and stays above the lower edge");
+            editor.Text="字";LayoutEditor(editor);
+            check(Canvas.GetTop(editor)==point.Y,"deleting extra lines at the bottom returns the shorter caption to the insertion point");
+            editor.Text=caption;LayoutEditor(editor);
+            Call(window,"CommitText");var mark=surface.Marks.Single();string color=mark.Color;
+            check(mark.Text==caption&&mark.TextWrapWidth==wrap&&Math.Abs(mark.Start.Y-originY)<=1&&mark.Start.X==point.X,"commit keeps the live multiline text, wrapping width and insertion origin");
+            var initial=surface.Export();window.BeginPointer(Body(mark),2);editor=Editor(window);
+            foreach(string ink in new[]{"#EF4444","#FFFFFF","#000000","#777777"}){
+                Call(window,"ApplyAnnotationColor",ink);
+                check(((SolidColorBrush)editor.Foreground).Color==(Color)ColorConverter.ConvertFromString(ink)&&((SolidColorBrush)editor.Background).Color.A==0,"recoloring the annotation keeps exact ink on transparent pixels: "+ink);
+                check(mark.Color==color&&Pixels(initial,surface.Export()),"pending recolors preserve existing exported annotation: "+ink);
+            }
+            Call(window,"CancelText");check(mark.Color==color&&surface.SelectedText==mark,"cancelling a recolor preserves the annotation");
+            window.BeginPointer(Body(mark),2);editor=Editor(window);check(((SolidColorBrush)editor.Foreground).Color==(Color)ColorConverter.ConvertFromString(color),"reopening text restores its committed color");
             Call(window,"ApplyAnnotationColor","#FFFFFF");Call(window,"CommitText");
-            check(mark.Color=="#FFFFFF"&&surface.Marks.Single()==mark&&ThemeSubscriptions(window)==0,"committing white text preserves the chosen output color rather than substituting readable theme text");
-            window.BeginPointer(Body(mark),2);check(ThemeSubscriptions(window)==1,"repeated edits register only one theme listener before capture closes");
+            check(mark.Color=="#FFFFFF"&&surface.Marks.Single()==mark,"committing white text preserves the chosen output ink");
         }finally{
             window.Close();
             if(oldMode!=null)Mori.Theme.Set(oldMode);else typeof(Mori.Theme).GetProperty("Current").SetValue(null,null,null);
@@ -214,7 +243,7 @@ static class CaptureTextEditingTests {
             foreach(var resource in savedResources)app.Resources[resource.Key]=resource.Value;
             app.ShutdownMode=shutdown;
         }
-        check(Mori.Theme.Current==oldMode&&ThemeSubscriptions(window)==0,"theme-editor fixture restores the exact prior mode and palette and closing releases an active editor's listener");
+        check(Mori.Theme.Current==oldMode,"inline-editor fixture restores the prior theme");
     }
     static void WritePreview(BitmapSource image){
         var text=new Annotation {Kind="text",Text="文字标注 / Annotation\n拖动可移动 · 双击编辑",Start=new Point(80,100),Width=5,Color="#EF4444"};

@@ -36,6 +36,9 @@ namespace QingJie {
                 return false;
             }
             if(dragging)return true;
+            if(!surface.Selection.IsEmpty&&((key==Key.F10&&modifiers==ModifierKeys.Shift)||(key==Key.Apps&&modifiers==ModifierKeys.None))){
+                return TryOpenCaptureMoreMenu();
+            }
             if(key==Key.LeftCtrl||key==Key.RightCtrl){UpdateSnap(Mouse.GetPosition(surface));return false;}
             if(key==Key.Tab&&captureFeatures.SmartSelection&&(modifiers==ModifierKeys.None||modifiers==ModifierKeys.Shift)&&surface.Selection.IsEmpty&&tool=="select"&&snapTargets!=null){
                 CycleSnap(Mouse.GetPosition(surface),modifiers==ModifierKeys.Shift?-1:1);return true;

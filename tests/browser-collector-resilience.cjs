@@ -44,6 +44,134 @@ async function fixture(viewport={width:1100,height:850}) {
   return {page,panel,start,categories,drop,calls,errors,message:message=>page.evaluate(message=>fixtureMessage(message),message)};
 }
 
+test('slider gestures stay on the page, including nested images and retargeted drags',async()=>{
+  const f=await fixture(),page=f.page;
+  try {
+    await page.evaluate(()=>{
+      const source=document.querySelector('#one').src;
+      const surface=document.createElement('section');
+      surface.style.cssText='position:absolute;left:200px;top:20px;width:400px;height:240px';
+      surface.style.backgroundImage='url("'+source+'")';
+      surface.innerHTML='<input id="range" type="range" value="0" style="width:240px"><div id="widget"></div><div id="plainTrack" style="width:240px;height:44px"><span id="knob">→</span></div>';
+      document.body.append(surface);
+      const shadow=surface.querySelector('#widget').attachShadow({mode:'open'});
+      shadow.innerHTML='<div role="slider" aria-label="Volume"><img id="icon" width="32" height="32"></div>';
+      shadow.querySelector('#icon').src=source;
+    });
+    const range=await page.locator('#range').boundingBox();
+    await page.mouse.move(range.x+8,range.y+range.height/2);
+    await page.mouse.down();
+    await page.mouse.move(range.x+range.width-12,range.y+range.height/2,{steps:12});
+    assert.ok(Number(await page.locator('#range').inputValue())>85,'the native thumb reached the far end');
+    assert.equal(await f.panel.count(),0);
+    await page.mouse.up();
+
+    for(const selector of ['#icon','#knob']){
+      const origin=page.locator(selector),rect=await origin.boundingBox();
+      await page.mouse.move(rect.x+rect.width/2,rect.y+rect.height/2);
+      await page.mouse.down();
+      assert.equal(await origin.getAttribute('draggable'),null,'Nook never arms the control');
+      // Some sites retarget dragstart to a draggable ancestor, or put a
+      // draggable icon inside a slider. Neither may overwrite the page drag.
+      const transfer=await page.evaluate(()=>{
+        const dataTransfer=new DataTransfer();
+        dataTransfer.setData('text/plain','page gesture');
+        document.querySelector('#one').dispatchEvent(new DragEvent('dragstart',{dataTransfer,bubbles:true,composed:true,clientX:60,clientY:65}));
+        return Array.from(dataTransfer.types).map(type=>dataTransfer.getData(type));
+      });
+      assert.deepEqual(transfer,['page gesture']);
+      assert.equal(await f.panel.count(),0);
+      await page.mouse.up();
+    }
+    assert.equal(await f.calls('save'),0);
+    // A separate, real drag starting on the photo immediately afterwards works.
+    await page.mouse.move(60,65);await page.mouse.down();
+    await page.mouse.move(90,85,{steps:5});
+    assert.equal(await f.panel.count(),1);
+    await page.mouse.up();assert.deepEqual(f.errors,[]);
+  }finally{await page.close();}
+});
+
+test('CSS pictures and stretched thumbnail links remain collectable after narrowing drag hit testing',async()=>{
+  const f=await fixture(),page=f.page;
+  try {
+    await page.evaluate(()=>{
+      const source=document.querySelector('#one').src;
+      const card=document.createElement('div');
+      card.style.cssText='position:absolute;left:160px;top:20px;width:180px;height:100px';
+      card.innerHTML='<img style="width:100%;height:100%;pointer-events:none"><a id="link" href="#detail" style="position:absolute;inset:0"></a>';
+      card.querySelector('img').src=source;
+      const photo=document.createElement('div');photo.id='cssPhoto';
+      photo.style.cssText='position:absolute;left:380px;top:20px;width:120px;height:100px';
+      photo.style.backgroundImage='url("'+source+'")';
+      const covered=photo.cloneNode();covered.removeAttribute('id');covered.style.left='530px';
+      covered.innerHTML='<a id="cssLink" href="#article" style="position:absolute;inset:0"></a>';
+      document.body.append(card,photo,covered);
+    });
+    for(const selector of ['#link','#cssPhoto','#cssLink']){
+      const target=page.locator(selector),rect=await target.boundingBox();
+      await page.mouse.move(rect.x+30,rect.y+30);await page.mouse.down();
+      assert.equal(await target.getAttribute('draggable'),'true');
+      await page.mouse.move(rect.x+60,rect.y+50,{steps:5});
+      assert.equal(await f.panel.count(),1);
+      await page.mouse.up();
+      assert.equal(await target.getAttribute('draggable'),null);
+    }
+    assert.deepEqual(f.errors,[]);
+  }finally{await page.close();}
+});
+
+test('mouse-driven image handles move along an unlabelled rail while ordinary small pictures still drag',async()=>{
+  const f=await fixture(),page=f.page;
+  try {
+    await page.evaluate(()=>{
+      const src=document.querySelector('#one').src;
+      for(const [index,kind] of ['css','img','thumbnails','standalone'].entries()){
+        const rail=document.createElement('div');
+        rail.style.cssText='position:absolute;left:170px;top:'+(25+index*65)+'px;width:320px;height:40px;border:1px solid #ccc;background:#eff9ff';
+        const thumb=document.createElement(kind==='css'?'div':'img');
+        thumb.id='thumb-'+kind;
+        thumb.style.cssText='display:block;width:40px;height:40px;position:absolute;left:0;top:0';
+        if(kind==='css'){thumb.style.backgroundImage='url("'+src+'")';thumb.style.cursor='pointer';}
+        else thumb.src=src;
+        rail.append(thumb);document.body.append(rail);
+        if(kind==='standalone'){rail.style.border='none';thumb.style.position='static';continue;}
+        if(kind==='thumbnails'){
+          const next=thumb.cloneNode();next.removeAttribute('id');next.style.left='50px';rail.append(next);
+          continue;
+        }
+        if(kind==='img')thumb.draggable=false;
+        thumb.onmousedown=event=>{
+          const offset=event.clientX-thumb.getBoundingClientRect().left;
+          const move=e=>{thumb.style.left=Math.min(280,Math.max(0,e.clientX-rail.getBoundingClientRect().left-offset))+'px';};
+          document.addEventListener('mousemove',move);
+          document.addEventListener('mouseup',()=>document.removeEventListener('mousemove',move),{once:true});
+        };
+      }
+    });
+    for(const kind of ['css','img','thumbnails','standalone']){
+      const thumb=page.locator('#thumb-'+kind),rect=await thumb.boundingBox();
+      await page.mouse.move(rect.x+15,rect.y+15);await page.mouse.down();
+      await page.mouse.move(rect.x+185,rect.y+15,{steps:10});
+      if(kind==='thumbnails'||kind==='standalone'){
+        assert.equal(await f.panel.count(),1,'ordinary small photos in a strip or by themselves are still collectable');
+        const panelRect=await f.panel.boundingBox();
+        const viewport=page.viewportSize();
+        await page.mouse.move(panelRect.x>1?1:viewport.width-1,viewport.height-2,{steps:4});
+      }else{
+        assert.equal(await f.panel.count(),0);
+        assert.ok((await thumb.boundingBox()).x>=rect.x+160,'the page actually moved its own picture handle');
+        assert.equal(await thumb.getAttribute('draggable'),kind==='css'?null:'false');
+      }
+      await page.mouse.up();
+      assert.equal(await f.calls('save'),0,kind+' must not save when the page owns the gesture or the image is dropped outside');
+    }
+    await f.start();await f.drop();
+    assert.equal(await f.calls('save'),1,'an intentional image drop sends exactly one save');
+    assert.deepEqual(f.errors,[]);
+  }finally{await page.close();}
+});
+
 test('cancelled drag and accidental double-drop create no extra collection or category query',async()=>{
   const f=await fixture();try{
     await f.start();await f.page.keyboard.press('Escape');assert.equal(await f.panel.count(),0);assert.equal(await f.calls('save'),0);assert.equal(await f.calls('folders'),0);

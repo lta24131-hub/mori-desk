@@ -28,10 +28,10 @@ namespace MoriDesk {
     var pending=new TaskCompletionSource<bool>();BitmapSource exported=null;
     DeskRuntime.CollectImage=image=>{calls++;exported=image;return pending.Task;};w=Capture();
     var toolbar=(StackPanel)typeof(CaptureWindow).GetField("toolbar",Hidden).GetValue(w);
-    var button=(Button)LogicalTreeHelper.FindLogicalNode(w,"CaptureCollect");
-    check(System.Windows.Automation.AutomationProperties.GetName(button).Contains("Ctrl+D")&&button.ToolTip.ToString().Contains("收藏到素材库"),"icon-only collection retains accessible name and shortcut tooltip");
-    check(button.Content is ToolIcon&&button.Width==36&&button.Height==36,"collection is an ordinary-sized icon with no visible text");
-    var icon=(ToolIcon)button.Content;icon.Measure(new Size(20,20));icon.Arrange(new Rect(0,0,20,20));var iconImage=new RenderTargetBitmap(20,20,96,96,PixelFormats.Pbgra32);iconImage.Render(icon);byte[] iconPixels=new byte[20*20*4];iconImage.CopyPixels(iconPixels,80,0);
+    var more=(Button)LogicalTreeHelper.FindLogicalNode(w,"CaptureMore");
+    var collectItem=more.ContextMenu.Items.OfType<MenuItem>().Single(item=>item.Name=="CaptureCollect");
+    check(Equals(collectItem.Header,"收藏到素材库")&&collectItem.InputGestureText=="Ctrl+D","collection menu identifies the destination and shortcut");
+    var icon=(ToolIcon)collectItem.Icon;icon.Measure(new Size(20,20));icon.Arrange(new Rect(0,0,20,20));var iconImage=new RenderTargetBitmap(20,20,96,96,PixelFormats.Pbgra32);iconImage.Render(icon);byte[] iconPixels=new byte[20*20*4];iconImage.CopyPixels(iconPixels,80,0);
     bool bluePixel=false;for(int i=0;i<iconPixels.Length;i+=4)if(iconPixels[i+3]>200&&iconPixels[i]>iconPixels[i+2]+50&&iconPixels[i]>iconPixels[i+1]+40){bluePixel=true;break;}
     check(bluePixel,"collection glyph is blue rather than ordinary toolbar ink");
     typeof(CaptureWindow).GetMethod("StartText",Hidden,null,new[]{typeof(Point)},null).Invoke(w,new object[]{new Point(5,5)});

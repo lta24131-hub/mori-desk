@@ -119,9 +119,10 @@ namespace QingJie {
     public sealed partial class CaptureWindow {
         CaptureToolFlow toolbarFlow,propertyFlow;
         bool toolbarLayoutReady;
-        Button captureUndoButton,captureRedoButton;
+        Button captureUndoButton;
+        MenuItem captureRedoItem;
+        ContextMenu captureMoreMenu;
         Button captureSizeDecrease,captureSizeIncrease;
-        TextBlock capturePropertyHint;
         readonly List<Button> captureColorButtons=new List<Button>();
         bool scrollingPreparationUi,scrollingPreparationPropertiesEnabled;
         Cursor scrollingPreparationCursor;
@@ -161,6 +162,49 @@ namespace QingJie {
         }
 
         static Button CaptureAction(string name,Button button){button.Name="Capture"+name;return button;}
+        MenuItem CaptureMenuAction(string name,string title,string icon,Action action,string shortcut=null){
+            var item=new MenuItem {Name="Capture"+name,Header=title,Icon=new ToolIcon(icon),InputGestureText=shortcut??""};
+            item.Click+=(s,e)=>{if(CanEditCapture)action();};
+            captureMoreMenu.Items.Add(item);return item;
+        }
+        Button CreateCaptureMoreButton(){
+            var button=CaptureAction("More",Ui.Tool("more","更多截图操作 · Shift+F10",()=>TryOpenCaptureMoreMenu()));
+            captureMoreMenu=Ui.Menu(button);
+            captureMoreMenu.Placement=System.Windows.Controls.Primitives.PlacementMode.Bottom;button.ContextMenu=captureMoreMenu;
+            if(captureFeatures.Scrolling)CaptureMenuAction("Scroll","滚动截屏","scroll",BeginScrollingCapture);
+            if(captureFeatures.Ocr)CaptureMenuAction("Ocr","提取文字","ocr",()=>ReadText(false));
+            if(captureFeatures.Collect&&MoriDesk.DeskRuntime.CollectImage!=null)
+                CaptureMenuAction("Collect","收藏到素材库","library",CollectToLibrary,"Ctrl+D");
+            if(captureFeatures.Translation){
+                var languages=new MenuItem {Name="CaptureLanguage",Header="翻译目标语言",Icon=new ToolIcon("translate")};
+                foreach(string code in new[]{"zh","en"}){
+                    string target=code;
+                    var choice=new MenuItem {Header=target=="zh"?"中文":"英文",IsCheckable=true,IsChecked=target==translationTarget};
+                    choice.Click+=(s,e)=>{if(CanEditCapture)ChangeCaptureTarget(target);};
+                    languages.SubmenuOpened+=(s,e)=>choice.IsChecked=target==translationTarget;
+                    languages.Items.Add(choice);
+                }
+                captureMoreMenu.Items.Add(languages);
+            }
+            if(captureMoreMenu.Items.Count>0)captureMoreMenu.Items.Add(new Separator());
+            captureRedoItem=CaptureMenuAction("Redo","重做","undo",Redo,"Ctrl+Y");
+            var icon=(ToolIcon)captureRedoItem.Icon;icon.RenderTransformOrigin=new Point(.5,.5);icon.RenderTransform=new ScaleTransform(-1,1);
+            captureMoreMenu.PreviewKeyDown+=(s,e)=>{
+                if(e.Key==Key.Escape){e.Handled=HandleCaptureKey(e.Key,ModifierKeys.None);return;}
+                if(Keyboard.Modifiers!=ModifierKeys.Control||textEditor!=null)return;
+                if(e.Key!=Key.Y&&e.Key!=Key.Z&&e.Key!=Key.S&&e.Key!=Key.C&&
+                    !(e.Key==Key.D&&captureFeatures.Collect&&MoriDesk.DeskRuntime.CollectImage!=null))return;
+                captureMoreMenu.IsOpen=false;e.Handled=HandleCaptureKey(e.Key,ModifierKeys.Control);
+            };
+            captureMoreMenu.Closed+=(s,e)=>FocusCaptureOverlay();
+            return button;
+        }
+        bool TryOpenCaptureMoreMenu(){
+            if(!CanEditCapture||surface.Selection.IsEmpty)return false;
+            RefreshCaptureToolbarHistory();
+            if(!captureMoreMenu.PlacementTarget.IsEnabled)return false;
+            captureMoreMenu.IsOpen=true;return true;
+        }
         Button CapturePinButton(){
             var button=CaptureAction("Pin",Ui.Tool("pin","钉到屏幕 · 保持置顶，可移动和缩放",Pin));
             // Keep the familiar pin silhouette, but emphasize this frequent
@@ -180,6 +224,14 @@ namespace QingJie {
         Button CaptureSizeButton(bool increase){
             var button=Ui.TextButton(increase?"+":"−",()=>ChangeStroke(increase?1:-1));button.Name=increase?"CaptureSizeIncrease":"CaptureSizeDecrease";button.Width=26;button.Height=26;button.MinWidth=0;button.Padding=new Thickness(0);button.Margin=new Thickness(2,0,2,0);button.ToolTip=increase?"增大粗细 / 字号":"减小粗细 / 字号";AutomationProperties.SetName(button,button.ToolTip.ToString());
             if(increase)captureSizeIncrease=button;else captureSizeDecrease=button;return button;
+        }
+        Button CaptureColorButton(string color){
+            var button=Ui.Tool("","标注颜色",()=>ApplyAnnotationColor(color),24);
+            var dot=new Border {Width=14,Height=14,CornerRadius=new CornerRadius(7),Background=Ui.Brush(color),BorderThickness=new Thickness(1)};
+            Ui.Theme(dot,Border.BorderBrushProperty,"Border");
+            var ring=new Border {Tag=color,Width=20,Height=20,CornerRadius=new CornerRadius(10),BorderThickness=new Thickness(1.5),Child=dot};
+            Ui.Theme(ring,Border.BorderBrushProperty,"Text");
+            button.Name="CaptureColor_"+color.Substring(1);button.Content=ring;return button;
         }
 
         void InitializeCaptureToolbarLayout() {
@@ -205,16 +257,9 @@ namespace QingJie {
                         button.ToolTip=title;AutomationProperties.SetName(button,title);
                     }else {
                         group=2;
-                        if(child is TextBlock&&child!=widthLabel){capturePropertyHint=(TextBlock)child;capturePropertyHint.Name="CapturePropertyHint";}
                     }
                 }else {
                     group=CaptureActionGroup(child);
-                    if(button!=null&&button.Name=="CaptureUndo"){
-                        captureUndoButton=button;
-                        captureRedoButton=CaptureAction("Redo",Ui.Tool("undo","重做 · Ctrl+Y",Redo));
-                        var icon=(FrameworkElement)captureRedoButton.Content;icon.RenderTransformOrigin=new Point(.5,.5);icon.RenderTransform=new ScaleTransform(-1,1);
-                        panel.Add(button,group);panel.Add(captureRedoButton,group);continue;
-                    }
                 }
                 panel.Add(child,group);
             }
@@ -224,8 +269,8 @@ namespace QingJie {
             Button select;if(tools.TryGetValue("select",out select)&&child==select)return 0;
             foreach(var entry in tools)if(child==entry.Value)return 1;
             var button=child as Button;if(button==null)return 4;
-            if(button.Name=="CaptureUndo"||button.Name=="CaptureRedo")return 2;
-            if(button.Name=="CaptureOcr"||button==translateButton||button.ContextMenu!=null)return 3;
+            if(button==captureUndoButton)return 1;
+            if(button==translateButton||button.Name=="CaptureMore"||button.Name=="CaptureSave")return 3;
             if(button.Name=="CapturePin"||button.Name=="CaptureCancel"||button.Name=="CaptureCopy")return 5;
             return 4;
         }
@@ -254,13 +299,25 @@ namespace QingJie {
             widthLabel.Text=(text?"字号 ":"粗细 ")+value.ToString("0.#");
             AutomationProperties.SetName(widthLabel,widthLabel.Text);
             widthLabel.Visibility=visible?Visibility.Visible:Visibility.Collapsed;
-            foreach(var color in captureColorButtons)color.Visibility=visible?Visibility.Visible:Visibility.Collapsed;
+            string selectedColor=textEditor!=null?textEditorColor:SelectedAnnotation!=null?SelectedAnnotation.Color:AppState.Settings.Color;
+            foreach(var color in captureColorButtons){
+                color.Visibility=visible?Visibility.Visible:Visibility.Collapsed;
+                var ring=(Border)color.Content;
+                bool selected=string.Equals((string)ring.Tag,selectedColor,StringComparison.OrdinalIgnoreCase);
+                ring.BorderThickness=new Thickness(selected?1.5:0);
+                AutomationProperties.SetItemStatus(color,selected?"已选中":"");
+            }
             if(captureSizeDecrease!=null){captureSizeDecrease.Visibility=captureSizeIncrease.Visibility=visible?Visibility.Visible:Visibility.Collapsed;captureSizeDecrease.IsEnabled=CanEditCapture&&value>(text?16:1);captureSizeIncrease.IsEnabled=CanEditCapture&&value<(text?250:25);}
-            if(capturePropertyHint!=null){capturePropertyHint.Text=text?"Ctrl+滚轮调字号":"Ctrl+滚轮调粗细";capturePropertyHint.ToolTip="Ctrl+Shift+滚轮细调 · 右键 / V 调整旧标注";capturePropertyHint.Visibility=visible?Visibility.Visible:Visibility.Collapsed;}
+            widthLabel.ToolTip=(text?"Ctrl+滚轮调字号":"Ctrl+滚轮调粗细")+" · Ctrl+Shift+滚轮细调";
         }
         void RefreshCaptureToolbarHistory(){
             SetCaptureHistoryAvailability(captureUndoButton,CanEditCapture&&annotationUndo.Count>0);
-            SetCaptureHistoryAvailability(captureRedoButton,CanEditCapture&&annotationRedo.Count>0);
+            if(captureRedoItem!=null){
+                captureRedoItem.IsEnabled=CanEditCapture&&annotationRedo.Count>0;
+                var more=(Button)captureMoreMenu.PlacementTarget;
+                more.IsEnabled=CanEditCapture&&(captureMoreMenu.Items.Count>1||captureRedoItem.IsEnabled);
+                more.Opacity=more.IsEnabled?1:.35;
+            }
         }
         static void SetCaptureHistoryAvailability(Button button,bool available){
             if(button==null)return;button.IsEnabled=available;button.Opacity=available?1:.35;ToolTipService.SetShowOnDisabled(button,true);

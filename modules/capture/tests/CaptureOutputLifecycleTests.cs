@@ -24,6 +24,7 @@ internal static class CaptureOutputLifecycleTests {
     static Point TextBody(Annotation text){var bounds=text.Bounds;return new Point(bounds.Left+bounds.Width*.3,bounds.Top+bounds.Height*.5);}
     static IEnumerable<DependencyObject> Tree(DependencyObject parent){yield return parent;foreach(object child in LogicalTreeHelper.GetChildren(parent)){var node=child as DependencyObject;if(node!=null)foreach(var nested in Tree(node))yield return nested;}}
     static Button ButtonNamed(CaptureWindow window,string name){return Tree(window.Content as DependencyObject).OfType<Button>().Single(button=>button.Name==name);}
+    static MenuItem MenuAction(CaptureWindow window,string name){return ButtonNamed(window,"CaptureMore").ContextMenu.Items.OfType<MenuItem>().Single(item=>item.Name==name);}
     static void Click(Button button){button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}
     static BitmapSource Pixels(){var pixels=new byte[400*300*4];for(int i=0;i<pixels.Length;i+=4){pixels[i]=80;pixels[i+1]=150;pixels[i+2]=220;pixels[i+3]=255;}var image=BitmapSource.Create(400,300,96,96,PixelFormats.Bgra32,null,pixels,1600);image.Freeze();return image;}
     static T Await<T>(Task<T> task){
@@ -137,11 +138,11 @@ internal static class CaptureOutputLifecycleTests {
                 check(window.HandleCaptureWheel(120,ModifierKeys.Control,new Point(150,140))&&!window.CanCompleteCaptureAt(new Point(300,200)),"preparing scroll consumes wheel and cannot double-click complete the short image");
                 // Raising Click bypasses a disabled button's ordinary hit test.
                 // Every real command must still enforce the ownership gate.
-                foreach(string name in new[]{"CaptureTool_rect","CaptureUndo","CaptureRedo","CaptureSizeIncrease","CaptureSizeDecrease","LineMode_line","CaptureOcr","CaptureCopy","CaptureSave","CapturePin","CaptureCollect","CaptureScroll"})Click(ButtonNamed(window,name));
-                Click(Tree(Field<StackPanel>(window,"properties")).OfType<Button>().First(button=>button.Width==18));
+                foreach(string name in new[]{"CaptureTool_rect","CaptureUndo","CaptureSizeIncrease","CaptureSizeDecrease","LineMode_line","CaptureCopy","CaptureSave","CapturePin"})Click(ButtonNamed(window,name));
+                foreach(string name in new[]{"CaptureRedo","CaptureOcr","CaptureCollect","CaptureScroll"})MenuAction(window,name).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                Click(ButtonNamed(window,"CaptureColor_EF4444"));
                 Click(Field<Button>(window,"translateButton"));
-                var language=Tree(Field<StackPanel>(window,"toolbar")).OfType<Button>().Single(button=>button.ContextMenu!=null);
-                ((MenuItem)language.ContextMenu.Items[1]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                ((MenuItem)MenuAction(window,"CaptureLanguage").Items[1]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
                 check(Field<string>(window,"translationTarget")==target&&Field<TextWindow>(window,"captureTextViewer")==null&&Field<CancellationTokenSource>(window,"translationCancel")==null,"preparing scroll blocks queued language/OCR/translation actions before opening a viewer or starting recognition");
                 foreach(string action in new[]{"copy","save","pin"})check(!Await(f.Capture.Output(action)),"preparing scroll refuses direct short-image output "+action);
                 check(!Await(window.CollectToLibraryAsync())&&collections==0&&f.Capture.Outputs.Calls==0,"preparing scroll sends no short-image output or collection to a destination");
@@ -149,7 +150,7 @@ internal static class CaptureOutputLifecycleTests {
                 check(History(window,"annotationUndo")==undo&&History(window,"annotationRedo")==redo&&AppState.Settings.Stroke==4&&AppState.Settings.TextSize==20&&AppState.Settings.Color=="#EF4444","preparing scroll preserves Undo/Redo and drawing defaults without settings writes");
                 Wait(window.HandleScrollingFailureAsync(f.Session,new IOException("synthetic cold start failed")));
                 check(window.CanEditCapture&&!window.IsScrollingCapture&&!window.IsCaptureOverlaySuspended&&f.Session.IsDisposed&&surface.Image==image&&surface.Selection==f.Capture.Crop&&surface.Marks.Single()==mark,"failed cold start restores the exact editable source without requiring a previous hide");
-                check(Field<StackPanel>(window,"properties").IsEnabled&&ButtonNamed(window,"CaptureUndo").IsEnabled&&!ButtonNamed(window,"CaptureRedo").IsEnabled&&ButtonNamed(window,"CaptureSizeIncrease").IsEnabled,"preparation failure restores tools and derives history/size availability from the retained scene");
+                check(Field<StackPanel>(window,"properties").IsEnabled&&ButtonNamed(window,"CaptureUndo").IsEnabled&&!MenuAction(window,"CaptureRedo").IsEnabled&&ButtonNamed(window,"CaptureSizeIncrease").IsEnabled,"preparation failure restores tools and derives history/size availability from the retained scene");
                 check(!window.IsVisible&&new System.Windows.Interop.WindowInteropHelper(window).Handle==IntPtr.Zero&&!Directory.Exists(f.Session.OutputDirectory),"preparation and recovery stay inert: no native window, helper or session directory");
                 window.HandleCaptureKey(Key.Z,ModifierKeys.Control);check(surface.Marks.Count==0&&surface.Selection==f.Capture.Crop,"Undo remains usable after cold-start recovery");
             }
@@ -165,7 +166,7 @@ internal static class CaptureOutputLifecycleTests {
                 check(Await(f.Capture.Window.HandoffScrollingCaptureAsync(f.Session))&&f.Capture.Window.IsCaptureOverlaySuspended&&!f.Capture.Window.IsVisible&&new System.Windows.Interop.WindowInteropHelper(f.Capture.Window).Handle==IntPtr.Zero,"matching prepared handoff suspends only the inert source without ever presenting a native window");
                 Wait(f.Capture.Window.HandleScrollingFailureAsync(f.Session,new IOException("synthetic post-handoff failure")));
                 check(f.Capture.Window.CanEditCapture&&!f.Capture.Window.IsCaptureOverlaySuspended&&f.Capture.Surface.Selection==f.Capture.Crop&&f.Capture.Surface.Marks.Count==1,"post-handoff failure restores the original selection and editable marks");
-                check(ButtonNamed(f.Capture.Window,"CaptureUndo").IsEnabled&&!ButtonNamed(f.Capture.Window,"CaptureRedo").IsEnabled&&ButtonNamed(f.Capture.Window,"CaptureSizeIncrease").IsEnabled,"post-handoff failure recomputes usable history and property buttons only after resuming the overlay");
+                check(ButtonNamed(f.Capture.Window,"CaptureUndo").IsEnabled&&!MenuAction(f.Capture.Window,"CaptureRedo").IsEnabled&&ButtonNamed(f.Capture.Window,"CaptureSizeIncrease").IsEnabled,"post-handoff failure recomputes usable history and property buttons only after resuming the overlay");
             }
             foreach(string cancel in new[]{"escape","right-click","button","during-handoff"})using(var f=new PreparationFixture()){
                 var window=f.Capture.Window;f.Prepare();Task<bool> handoff=null;
@@ -277,7 +278,7 @@ internal static class CaptureOutputLifecycleTests {
             f.Outputs.Response=()=>{throw new IOException("synthetic output unavailable");};
             check(!Await(f.Output(kind))&&!Closed(f.Window)&&f.Surface.Marks.Single()==annotation&&f.Surface.Selection==f.Crop,"failed "+kind+" preserves exact editable image, selection and annotation");
             check(f.Surface.IsEnabled&&Field<StackPanel>(f.Window,"toolbar").IsEnabled&&Field<TextBlock>(f.Window,"translationStatus").Text.Contains("截图已保留"),"failed "+kind+" restores controls with inline recovery guidance");
-            check(ButtonNamed(f.Window,"CaptureUndo").IsEnabled&&!ButtonNamed(f.Window,"CaptureRedo").IsEnabled&&ButtonNamed(f.Window,"CaptureSizeIncrease").IsEnabled,"failed "+kind+" restores individual history/property commands after releasing its output gate");
+            check(ButtonNamed(f.Window,"CaptureUndo").IsEnabled&&!MenuAction(f.Window,"CaptureRedo").IsEnabled&&ButtonNamed(f.Window,"CaptureSizeIncrease").IsEnabled,"failed "+kind+" restores individual history/property commands after releasing its output gate");
             f.Outputs.Response=()=>Task.FromResult(false);
             check(!Await(f.Output(kind))&&!Closed(f.Window)&&f.Window.Topmost,"cancelled "+kind+" leaves the same screenshot and topmost state");
             var pending=new TaskCompletionSource<bool>();f.Outputs.Response=()=>pending.Task;
@@ -366,8 +367,7 @@ internal static class CaptureOutputLifecycleTests {
     }
     static TextWindow OpenReader(Fixture f){
         TextWindow opened=null;f.Window.PresentTextViewer=viewer=>opened=viewer;
-        var ocr=(Button)LogicalTreeHelper.FindLogicalNode(f.Window,"CaptureOcr");
-        ocr.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        MenuAction(f.Window,"CaptureOcr").RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         return opened;
     }
     static void ReaderReturn(Action<bool,string> check){

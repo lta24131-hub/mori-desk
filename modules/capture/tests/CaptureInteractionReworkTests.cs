@@ -79,7 +79,7 @@ internal static class CaptureInteractionReworkTests {
             Click(FindButton(f.Window,"CaptureSizeIncrease"));
             check(first.Width==old+1&&AppState.Settings.Stroke==defaultWidth,"explicit size control edits the visibly selected shape only");
             f.Tool(Key.P);f.Window.BeginPointer(new Point(400,280));f.Window.EndPointer(new Point(400,280));
-            var color=Tree(Field<StackPanel>(f.Window,"properties")).OfType<Button>().First(button=>button.Width==18&&button.Background is SolidColorBrush&&((SolidColorBrush)button.Background).Color==Colors.White);
+            var color=Tree(Field<StackPanel>(f.Window,"properties")).OfType<Button>().Single(button=>button.Name=="CaptureColor_FFFFFF");
             string prior=first.Color;Click(color);Click(FindButton(f.Window,"CaptureSizeIncrease"));
             check(first.Color==prior&&first.Width==old+1&&AppState.Settings.Color=="#FFFFFF"&&AppState.Settings.Stroke==defaultWidth+1,"with no visible selection color and width change only next-annotation defaults, never last");
             double stroke=AppState.Settings.Stroke;f.Tool(Key.T);double size=AppState.Settings.TextSize;Click(FindButton(f.Window,"CaptureSizeIncrease"));

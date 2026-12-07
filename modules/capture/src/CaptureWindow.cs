@@ -70,34 +70,20 @@ namespace QingJie {
             toolbarCard.Cursor=Cursors.Arrow;propertiesCard.Cursor=Cursors.Arrow;
             Ui.Theme(widthLabel,TextBlock.ForegroundProperty,"Text");Ui.Theme(translationStatus,TextBlock.ForegroundProperty,"Text");Ui.Theme(translationStatus,TextBlock.BackgroundProperty,"Surface");
             AddTool("rect","矩形 · R · Ctrl+滚轮调粗细");AddTool("ellipse","椭圆 · O · Ctrl+滚轮调粗细");AddTool("arrow","箭头 A / 直线 L · 下方切换");AddTool("pen","画笔 · P · Ctrl+滚轮调粗细");AddTool("text","文字 · T · 双击已有文字编辑");AddTool("mosaic","马赛克 · M");
-            Ui.Separator(toolbar);toolbar.Children.Add(CaptureAction("Undo",Ui.Tool("undo","撤销 · Ctrl+Z",Undo)));
-            if(captureFeatures.Ocr)toolbar.Children.Add(CaptureAction("Ocr",Ui.Tool("ocr",captureFeatures.Translation?"文字选择 / 翻译":"文字识别",()=>ReadText(false))));
+            captureUndoButton=CaptureAction("Undo",Ui.Tool("undo","撤销 · Ctrl+Z",Undo));toolbar.Children.Add(captureUndoButton);
             if(captureFeatures.Translation){translateButton=CaptureAction("Translate",Ui.Tool("translate","翻译选区",()=>ReadText(true)));toolbar.Children.Add(translateButton);}
-            Button targetMenu=null;
-            if(captureFeatures.Translation){
-                targetMenu=CaptureAction("Language",Ui.TranslationTarget(translationTarget,ChangeCaptureTarget));toolbar.Children.Add(targetMenu);
-                targetMenu.ContextMenu.PreviewKeyDown+=(s,e)=>{if(e.Key==Key.Escape&&HandleCaptureKey(e.Key,ModifierKeys.None))e.Handled=true;};
-                targetMenu.ContextMenu.Closed+=(s,e)=>FocusCaptureOverlay();
-            }
-            if(captureFeatures.Scrolling)toolbar.Children.Add(CaptureAction("Scroll",Ui.Tool("scroll","滚动截屏 · 在选区内向下滚动",BeginScrollingCapture)));
+            toolbar.Children.Add(CreateCaptureMoreButton());
             toolbar.Children.Add(CaptureAction("Save",Ui.Tool("save","保存 · Ctrl+S",Save)));
-            if(captureFeatures.Collect&&MoriDesk.DeskRuntime.CollectImage!=null){
-                var collect=Ui.Tool("library","收藏到素材库 · 未分类 · Ctrl+D",async ()=>{await CollectToLibraryAsync();});
-                collect.Name="CaptureCollect";toolbar.Children.Add(collect);
-            }
             overlay.Children.Add(translationStatus);
-            Ui.Separator(toolbar);
             if(captureFeatures.Pin)toolbar.Children.Add(CapturePinButton());
             toolbar.Children.Add(CaptureAction("Cancel",Ui.Tool("close","退出截图 · Esc 立即退出 · 右键逐步返回",AppState.CancelCapture)));toolbar.Children.Add(CaptureAction("Copy",Ui.Tool("done","复制并完成 · Enter / Ctrl+C",Copy)));
             if(captureFeatures.HasAnnotations){
             if(captureFeatures.Lines){properties.Children.Add(lineModes);
             foreach(string kind in new[]{"arrowFilled","arrow","arrowDouble","line"}){string choice=kind;var b=Ui.Tool(kind,CaptureLineTitle(kind),()=>SetCaptureLineMode(choice),28);b.Name="LineMode_"+kind;lineModeButtons[kind]=b;lineModes.Children.Add(b);}Ui.Separator(lineModes);}
             foreach(string color in new[]{"#EF4444","#F2B01E","#07A56B","#3478F6","#222222","#FFFFFF"}) {
-                string chosen=color;var b=new Button {Width=18,Height=18,Margin=new Thickness(4),Background=Ui.Brush(color),BorderBrush=Ui.Brush("#B9C0C0"),BorderThickness=new Thickness(1),ToolTip="标注颜色",Focusable=false};
-                Ui.Theme(b,Control.BorderBrushProperty,"Border");
-                b.Click+=(s,e)=>ApplyAnnotationColor(chosen);properties.Children.Add(b);
+                properties.Children.Add(CaptureColorButton(color));
             }
-            properties.Children.Add(CaptureSizeButton(false));properties.Children.Add(widthLabel);properties.Children.Add(CaptureSizeButton(true));var strokeHint=new TextBlock {Text="Ctrl+滚轮调整",FontSize=11,Margin=new Thickness(4,0,7,0),VerticalAlignment=VerticalAlignment.Center};Ui.Theme(strokeHint,TextBlock.ForegroundProperty,"Muted");properties.Children.Add(strokeHint);UpdateWidth();
+            properties.Children.Add(CaptureSizeButton(false));properties.Children.Add(widthLabel);properties.Children.Add(CaptureSizeButton(true));UpdateWidth();
             }
             SourceInitialized+=(s,e)=>Native.SetWindowPos(new WindowInteropHelper(this).Handle,Native.Topmost,shot.Bounds.X,shot.Bounds.Y,shot.Bounds.Width,shot.Bounds.Height,0x0050);
             Loaded+=(s,e)=>{UpdateSnap(Mouse.GetPosition(surface));surface.InvalidateVisual();if(snapTargets!=null)Dispatcher.BeginInvoke(new Action(PrepareVisualTargets),System.Windows.Threading.DispatcherPriority.Background);if(!string.IsNullOrEmpty(shot.ColorWarning)){translationStatus.Text="HDR 兼容采集暂不可用，当前截图颜色可能有偏差。";translationStatus.Visibility=Visibility.Visible;Canvas.SetLeft(translationStatus,16);Canvas.SetTop(translationStatus,Math.Max(16,surface.ActualHeight-48));}};
@@ -112,7 +98,7 @@ namespace QingJie {
             PreviewKeyUp+=(s,e)=>{if(e.Key==Key.LeftCtrl||e.Key==Key.RightCtrl)UpdateSnap(Mouse.GetPosition(surface));};
             SizeChanged+=(s,e)=>{PositionTools();surface.InvalidateVisual();};
             if(captureFeatures.Translation)AppState.TranslationProviderChanged+=RefreshProvider;
-            Closed+=(s,e)=>{closed=true;FlushStrokeSettings();DisposeCaptureOutput();DisposeScrollingCapture();if(visualTargetCancel!=null)visualTargetCancel.Cancel();snapTargets=null;visualTargets=null;ClearSnap();if(targetMenu!=null)targetMenu.ContextMenu.IsOpen=false;AppState.TranslationProviderChanged-=RefreshProvider;ResetTranslation();cursorLabelTimer.Stop();ClearTextState();surface.Image=null;surface.Marks.Clear();surface.Draft=null;redo.Clear();last=null;shot.Image=null;AppState.CaptureClosed(this);};
+            Closed+=(s,e)=>{closed=true;captureMoreMenu.IsOpen=false;FlushStrokeSettings();DisposeCaptureOutput();DisposeScrollingCapture();if(visualTargetCancel!=null)visualTargetCancel.Cancel();snapTargets=null;visualTargets=null;ClearSnap();AppState.TranslationProviderChanged-=RefreshProvider;ResetTranslation();cursorLabelTimer.Stop();ClearTextState();surface.Image=null;surface.Marks.Clear();surface.Draft=null;redo.Clear();last=null;shot.Image=null;AppState.CaptureClosed(this);};
         }
         async void PrepareVisualTargets(){
             if(!captureFeatures.SmartSelection||closed||visualTargetCancel!=null||visualTargets!=null||shot.Image==null)return;
@@ -278,9 +264,10 @@ namespace QingJie {
         void HideTools(){toolbarCard.Visibility=Visibility.Collapsed;propertiesCard.Visibility=Visibility.Collapsed;}
         void PositionTools(){AppState.SyncCaptureSelection(this);PositionAdaptiveTools();}
         void Undo(){if(!CanEditCapture)return;CommitText();UndoAnnotation();}
-        void Redo(){if(CanEditCapture)RedoAnnotation();}
+        void Redo(){if(!CanEditCapture)return;CommitText();RedoAnnotation();}
         void KeyDownHandler(object s,KeyEventArgs e){
-            if(HandleCaptureKey(e.Key,Keyboard.Modifiers))e.Handled=true;
+            var key=e.Key==Key.System&&e.SystemKey==Key.F10?Key.F10:e.Key;
+            if(HandleCaptureKey(key,Keyboard.Modifiers))e.Handled=true;
         }
         void Guard(Action f){if(!CanEditCapture)return;try{CommitText();f();}catch(Exception ex){if(!closed)TranslationStatus("未完成，截图已保留："+ex.Message);}}
         string imageTranslationNotice;

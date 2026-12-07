@@ -16,7 +16,7 @@ namespace QingJie {
         readonly Stack<AnnotationChange> annotationUndo=new Stack<AnnotationChange>();
         readonly Stack<AnnotationChange> annotationRedo=new Stack<AnnotationChange>();
         Annotation editingText,textDrag,textDragBefore;
-        Point textPosition;
+        Point textInsertionPoint;
         string textEditorColor;
         int textResize=-1;
         Rect oldTextBounds,oldTextFrame;
@@ -56,7 +56,6 @@ namespace QingJie {
         void ClearAnnotationHistory(){ResetStrokeWheel();annotationUndo.Clear();annotationRedo.Clear();redo.Clear();SelectText(null);}
         void ClearTextState(){
             shapeDrag=null;shapeBefore=null;selectionBefore=null;textDrag=null;textDragBefore=null;dragging=false;surface.ReleaseMouseCapture();
-            Mori.Theme.Changed-=RefreshTextEditorBackground;
             if(textEditor!=null)overlay.Children.Remove(textEditor);textEditor=null;editingText=null;surface.EditingText=null;ClearAnnotationHistory();
         }
         void SelectText(Annotation mark){
@@ -156,52 +155,57 @@ namespace QingJie {
             RecordAnnotationEdit(mark,before);PositionTools();UpdateWidth();surface.InvalidateVisual();
         }
         void StartText(Point point){StartText(point,null);}
+        // WPF's native TextBoxView reserves two DIPs on each side of its text for the caret.
+        const double TextCaretGutter=2;
         void StartText(Point point,Annotation mark){
-            editingText=mark;textPosition=point;textEditorColor=mark!=null?mark.Color:AppState.Settings.Color;
+            editingText=mark;textInsertionPoint=point;textEditorColor=mark!=null?mark.Color:AppState.Settings.Color;
             surface.EditingText=mark;SelectText(mark);
             double available=Math.Max(1,surface.Selection.Right-point.X),wrap=mark!=null&&mark.TextWrapWidth>0?Math.Min(mark.TextWrapWidth,available):available;
-            textEditor=new TextBox {Name="CaptureTextEditor",Text=mark!=null?mark.Text:"",Width=wrap+6,MaxHeight=Math.Max(28,surface.Selection.Height),FontFamily=new System.Windows.Media.FontFamily("Microsoft YaHei UI"),FontSize=mark!=null?mark.TextFontSize:AppState.Settings.TextSize,Foreground=Ui.Brush(textEditorColor),Padding=new Thickness(0),BorderThickness=new Thickness(1),AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Hidden};
-            // A scrollbar must not steal wrapping width from the editor while
-            // its committed/exported caption retains the full width.
+            double limit=wrap+2*TextCaretGutter;
+            // Keep the native text host for caret navigation, selection, clipboard and IME.
+            // The normal system text box template can paint a background or focus border.
+            var host=new FrameworkElementFactory(typeof(ScrollViewer),"PART_ContentHost");
+            host.SetValue(Control.BackgroundProperty,Brushes.Transparent);
+            host.SetValue(UIElement.FocusableProperty,false);
+            var caret=new LinearGradientBrush {StartPoint=new Point(0,0),EndPoint=new Point(0,1)};
+            caret.GradientStops.Add(new GradientStop(Colors.White,.2));
+            caret.GradientStops.Add(new GradientStop(Colors.Black,.2));
+            caret.GradientStops.Add(new GradientStop(Colors.Black,.8));
+            caret.GradientStops.Add(new GradientStop(Colors.White,.8));
+            caret.Freeze();
+            textEditor=new TextBox {
+                Name="CaptureTextEditor",Text=mark!=null?mark.Text:"",
+                MinWidth=Math.Min(12,limit),MaxWidth=limit,MaxHeight=Math.Max(1,surface.Selection.Height),
+                FontFamily=new FontFamily("Microsoft YaHei UI"),FontSize=mark!=null?mark.TextFontSize:AppState.Settings.TextSize,
+                Foreground=Ui.Brush(textEditorColor),Background=Brushes.Transparent,CaretBrush=caret,Cursor=Cursors.IBeam,
+                Padding=new Thickness(0),BorderThickness=new Thickness(0),FocusVisualStyle=null,
+                Template=new ControlTemplate(typeof(TextBox)){VisualTree=host},VerticalContentAlignment=VerticalAlignment.Top,
+                AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,
+                HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Hidden
+            };
             textEditor.Language=System.Windows.Markup.XmlLanguage.GetLanguage(System.Globalization.CultureInfo.CurrentUICulture.IetfLanguageTag);
             textEditor.Tag=wrap;
             textEditor.PreviewMouseWheel+=(s,e)=>{e.Handled=HandleCaptureWheel(e.Delta,Keyboard.Modifiers,e.GetPosition(surface));};
             textEditor.TextChanged+=(s,e)=>UpdateTextEditorPlacement();textEditor.SizeChanged+=(s,e)=>UpdateTextEditorPlacement();
-            Ui.Theme(textEditor,Control.BorderBrushProperty,"Primary");RefreshTextEditorBackground();Mori.Theme.Changed+=RefreshTextEditorBackground;
-            // TextBoxView adds a two-DIP horizontal caret gutter inside its
-            // border even with Padding=0. Include it so typed and rendered text
-            // share both their actual origin and their wrapping width.
-            Canvas.SetLeft(textEditor,point.X-3);Canvas.SetTop(textEditor,point.Y-1);overlay.Children.Add(textEditor);textEditor.Focus();textEditor.CaretIndex=textEditor.Text.Length;UpdateWidth();surface.InvalidateVisual();
+            Canvas.SetLeft(textEditor,point.X-TextCaretGutter);Canvas.SetTop(textEditor,point.Y);
+            overlay.Children.Add(textEditor);textEditor.Focus();textEditor.CaretIndex=textEditor.Text.Length;UpdateWidth();surface.InvalidateVisual();
         }
         void UpdateTextEditorPlacement(){
             if(textEditor==null||surface.Selection.IsEmpty)return;
             // The live editor may grow upward near the bottom edge. Its final
             // annotation uses this same visible origin and exact wrap width.
             double height=Math.Max(textEditor.FontSize*1.3,textEditor.ActualHeight);
-            textPosition=new Point(textPosition.X,Geometry.Clamp(textPosition.Y,surface.Selection.Top,Math.Max(surface.Selection.Top,surface.Selection.Bottom-height+2)));
-            Canvas.SetTop(textEditor,textPosition.Y-1);
+            double y=Geometry.Clamp(textInsertionPoint.Y,surface.Selection.Top,Math.Max(surface.Selection.Top,surface.Selection.Bottom-height));
+            Canvas.SetTop(textEditor,y);
         }
-        static double TextEditorLuminance(Color color){Func<byte,double> channel=value=>{double v=value/255.0;return v<=.04045?v/12.92:Math.Pow((v+.055)/1.055,2.4);};return .2126*channel(color.R)+.7152*channel(color.G)+.0722*channel(color.B);}
-        static double TextEditorContrast(Color ink,Color background){double a=TextEditorLuminance(ink),b=TextEditorLuminance(background);return (Math.Max(a,b)+.05)/(Math.Min(a,b)+.05);}
-        void RefreshTextEditorBackground(){
-            if(textEditor==null)return;
-            var ink=textEditor.Foreground as SolidColorBrush;var preferred=Ui.Tone("Surface") as SolidColorBrush;if(ink==null||preferred==null)return;
-            Brush background=preferred;
-            if(TextEditorContrast(ink.Color,preferred.Color)<4.5){
-                // This backing belongs only to the temporary editor. Never recolor
-                // annotation ink (or exported pixels) to make it match the theme.
-                var dark=Ui.Brush("#050505");background=TextEditorContrast(ink.Color,Colors.White)>=TextEditorContrast(ink.Color,dark.Color)?Brushes.White:dark;
-            }
-            textEditor.Background=background;
-        }
-        void RemoveTextEditor(){Mori.Theme.Changed-=RefreshTextEditorBackground;overlay.Children.Remove(textEditor);textEditor=null;editingText=null;surface.EditingText=null;Focus();}
+        void RemoveTextEditor(){overlay.Children.Remove(textEditor);textEditor=null;editingText=null;surface.EditingText=null;Focus();}
         void CommitText(){
             if(textEditor==null)return;
             var mark=editingText;
             if(!string.IsNullOrWhiteSpace(textEditor.Text)){
                 var before=mark!=null?CopyAnnotation(mark):null;
                 if(mark==null)mark=new Annotation {Kind="text"};
-                mark.Text=textEditor.Text;mark.Start=textPosition;mark.Width=textEditor.FontSize/5;mark.Color=textEditorColor;mark.TextWrapWidth=(double)textEditor.Tag;
+                mark.Text=textEditor.Text;mark.Start=new Point(textInsertionPoint.X,Canvas.GetTop(textEditor));mark.Width=textEditor.FontSize/5;mark.Color=textEditorColor;mark.TextWrapWidth=(double)textEditor.Tag;
                 mark.Start=ClampTextOrigin(mark.Start,mark.Bounds);
                 if(before==null){surface.Marks.Add(mark);RecordAnnotationAdded(mark);}else RecordAnnotationEdit(mark,before);
             }else if(mark!=null){RememberAnnotation(mark,CopyAnnotation(mark),null,surface.Marks.IndexOf(mark));surface.Marks.Remove(mark);mark=null;}
@@ -218,9 +222,10 @@ namespace QingJie {
         void DeleteSelectedText(){var mark=surface.SelectedText;if(mark==null)return;RememberAnnotation(mark,CopyAnnotation(mark),null,surface.Marks.IndexOf(mark));surface.Marks.Remove(mark);SelectText(null);PositionTools();surface.InvalidateVisual();}
         void ApplyAnnotationColor(string color){
             if(!CanEditCapture)return;
-            if(textEditor!=null){textEditorColor=color;textEditor.Foreground=Ui.Brush(color);RefreshTextEditorBackground();}
+            if(textEditor!=null){textEditorColor=color;textEditor.Foreground=Ui.Brush(color);}
             else if(SelectedAnnotation!=null){var mark=SelectedAnnotation;var before=CopyAnnotation(mark);mark.Color=color;RecordAnnotationEdit(mark,before);}
             else {AppState.Settings.Color=color;AppState.Settings.Save();}
+            UpdateCapturePropertyPresentation();
             surface.InvalidateVisual();
         }
         void ChangeSelectedTextSize(double difference){

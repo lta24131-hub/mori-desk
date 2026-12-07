@@ -116,8 +116,9 @@ internal static class CaptureTranslationInteractionTests {
         var crop=new Rect(13,11,120,60);surface.Measure(new Size(240,120));surface.Arrange(new Rect(0,0,240,120));surface.Selection=crop;
         var pending=new TaskCompletionSource<OcrPage>();var firstStarted=new TaskCompletionSource<bool>();int reads=0;CancellationToken firstToken=CancellationToken.None;
         var page=Page();var expected=Bytes(new CroppedBitmap(image,new Int32Rect(13,11,120,60)));BitmapSource readCrop=null;
-        var language=(Button)LogicalTreeHelper.FindLogicalNode(win,"CaptureLanguage");
-        Action<int> target=i=>((MenuItem)language.ContextMenu.Items[i]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        var more=(Button)LogicalTreeHelper.FindLogicalNode(win,"CaptureMore");
+        var language=more.ContextMenu.Items.OfType<MenuItem>().Single(item=>item.Name=="CaptureLanguage");
+        Action<int> target=i=>((MenuItem)language.Items[i]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         win.ReadCaptureOcr=(source,token)=>{reads++;readCrop=source;if(reads==1){firstToken=token;firstStarted.TrySetResult(true);return pending.Task;}return Task.FromResult(page);};
         var slot=(SemaphoreSlim)typeof(ImageTranslation).GetField("renderSlot",BindingFlags.NonPublic|BindingFlags.Static).GetValue(null);bool ownsSlot=false;
         try{
@@ -179,7 +180,7 @@ internal static class CaptureTranslationInteractionTests {
             // not wait for the full worker queue again.
             typeof(CaptureWindow).GetMethod("ResetTranslation",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(win,null);
             TextWindow reader=null;win.PresentTextViewer=v=>reader=v;
-            Click((Button)LogicalTreeHelper.FindLogicalNode(win,"CaptureOcr"));
+            more.ContextMenu.Items.OfType<MenuItem>().Single(item=>item.Name=="CaptureOcr").RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             try{check(reader!=null&&ReferenceEquals(Field<OcrPage>(reader,"page"),menu)&&Field<TextBox>(reader,"original").Text=="New folder","independent reader immediately shows the already recognized selection even without a translated bitmap");}
             finally{if(reader!=null)reader.Close();}
         }finally{if(ownsSlot)slot.Release();pending.TrySetCanceled();win.Close();}

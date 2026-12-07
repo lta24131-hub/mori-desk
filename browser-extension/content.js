@@ -233,11 +233,31 @@
     signalIdle();
   }
 
-  function imageAtContext(event, frameworkContext) {
+  function imageAtContext(event, frameworkContext, dragOrigin) {
     const p = point(event);
     const seen = new Set();
-    const path = event.composedPath().filter(node => node instanceof Element);
-    const hits = [...path, ...document.elementsFromPoint(p.x, p.y)].filter(node => !['HTML', 'BODY'].includes(node.tagName));
+    const stack = document.elementsFromPoint(p.x, p.y);
+    let hits;
+    if (dragOrigin) {
+      // A transparent card link may cover another element of the same size.
+      // A small control over a picture, or a page with a wallpaper, is not a
+      // request to drag the picture behind it.
+      const rect = dragOrigin.getBoundingClientRect();
+      hits = [dragOrigin, ...stack.filter(node => {
+        if (dragOrigin.contains(node) || node.matches('html,body')) return false;
+        const other = node.getBoundingClientRect();
+        return Math.abs(other.left - rect.left) <= 2 && Math.abs(other.top - rect.top) <= 2 &&
+          Math.abs(other.right - rect.right) <= 2 && Math.abs(other.bottom - rect.bottom) <= 2;
+      })];
+      if (dragOrigin.matches('a[href]') && dragOrigin.parentElement && !dragOrigin.parentElement.matches('html,body')) {
+        // Stretched product-card links can be siblings of a pointer-events:none
+        // thumbnail, which elementsFromPoint omits. Check only this card's media.
+        hits.push(...Array.from(dragOrigin.parentElement.querySelectorAll('img,video')).slice(0, 80));
+      }
+    } else {
+      hits = [...event.composedPath().filter(node => node instanceof Element), ...stack];
+    }
+    hits = hits.filter(node => !['HTML', 'BODY'].includes(node.tagName));
     const visibleAt = node => {
       const rect = node.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0 || p.x < rect.left || p.x > rect.right || p.y < rect.top || p.y > rect.bottom) return false;
@@ -953,8 +973,60 @@
     hideTimer = setTimeout(() => {if (active === session) dismiss();}, response.ok ? 1800 : 15000);
   }
 
-  let preparedDrag = null;
+  function pageDragControl(path) {
+    // Check the composed path: the thumb/icon may be inside a shadow root.
+    return path.some(node => node instanceof Element &&
+      (node.matches('button,input,select,textarea,label,summary,audio[controls],video[controls],progress,meter,[aria-valuenow],[aria-valuemin],[aria-valuemax],[role~="slider"],[role~="scrollbar"],[role~="separator"],[role~="progressbar"],[role~="spinbutton"],[role~="button"],[role~="switch"]') ||
+        node.isContentEditable));
+  }
+
+  function onSliderHandle(path) {
+    // Some sites implement a slider as a small image or CSS sprite in a
+    // painted rail and use ordinary mousedown/mousemove, with no ARIA role.
+    // Look locally for a handle that fills the short dimension of that rail.
+    let handle, grip;
+    for (const node of path.slice(0, 8)) {
+      if (!(node instanceof Element) || node.matches('html,body,a[href],figure')) break;
+      const rect = node.getBoundingClientRect();
+      if (!rect.width || !rect.height) continue;
+      if (rect.width <= 80 && rect.height <= 80 &&
+          rect.width <= rect.height * 2 && rect.height <= rect.width * 2) {
+        handle = node; grip = rect;
+        continue;
+      }
+      if (!handle) break;
+      const horizontal = rect.width >= grip.width * 3 &&
+        Math.abs(rect.height - grip.height) <= Math.max(4, grip.height * 0.2) &&
+        Math.abs(rect.top + rect.bottom - grip.top - grip.bottom) <= 8;
+      const vertical = rect.height >= grip.height * 3 &&
+        Math.abs(rect.width - grip.width) <= Math.max(4, grip.width * 0.2) &&
+        Math.abs(rect.left + rect.right - grip.left - grip.right) <= 8;
+      if (!horizontal && !vertical) {
+        if (rect.width > 100 && rect.height > 100) break;
+        continue;
+      }
+      if (node.children.length > 8) break;
+      const railStyle = getComputedStyle(node);
+      const railEdge = railStyle.boxShadow !== 'none' || parseFloat(railStyle.borderTopWidth) || parseFloat(railStyle.borderLeftWidth);
+      if (!railEdge && railStyle.backgroundColor === 'rgba(0, 0, 0, 0)' && railStyle.backgroundImage === 'none') continue;
+      const handleStyle = getComputedStyle(handle);
+      if (!railEdge && handleStyle.position === 'static' && handleStyle.transform === 'none' &&
+          handleStyle.cursor !== 'pointer' && !handle.matches('[draggable="false"]')) continue;
+      // A thumbnail strip has multiple independent image tiles. Dragging
+      // those images still belongs to the collector, however small they are.
+      const otherTile = Array.from(node.children).some(child => {
+        if (child === handle || child.contains(handle)) return false;
+        return child.matches('img,video,a[href],button') || !!child.querySelector('img,video,a[href],button') ||
+          getComputedStyle(child).backgroundImage.includes('url(');
+      });
+      return !otherTile;
+    }
+    return false;
+  }
+
+  let preparedDrag = null, pageOwnsGesture = false;
   function restoreDrag() {
+    pageOwnsGesture = false;
     const prepared = preparedDrag; preparedDrag = null;
     if (!prepared) return;
     const {target, draggable, userDrag, priority} = prepared;
@@ -969,28 +1041,41 @@
   }
   listen(document, 'pointerdown', event => {
     restoreDrag();
+    pageOwnsGesture = true;
+  }, true);
+  // Give page controls the first chance to handle their own pointerdown.
+  // A stopped or cancelled press stays with the page through dragstart.
+  listen(window, 'pointerdown', event => {
     if(updateLock)return;
-    if (event.composedPath().includes(active?.host) || event.composedPath().includes(noticeHost)) return;
+    const path = event.composedPath();
+    if (event.defaultPrevented || path.includes(active?.host) || path.includes(noticeHost) || pageDragControl(path)) return;
     if (event.button !== 0 || event.pointerType !== 'mouse') return;
+    if (path.some(node => node instanceof Element && node.hasPointerCapture(event.pointerId))) return;
+    const target = path.find(node => node instanceof Element);
+    if (!target || !(target instanceof HTMLElement || target instanceof SVGElement)) return;
+    const cursor = getComputedStyle(target).cursor;
+    if (cursor === 'grab' || cursor === 'grabbing' || cursor === 'move' || cursor.endsWith('-resize')) return;
+    pageOwnsGesture = false;
     if (!preferencesReady) {wakePreferences(); if (!preferencesReady) return;}
     if (P.mode(preferences, window === window.top ? location.href : topPageUrl) !== 'enabled') return;
-    const target = event.composedPath().find(node => node instanceof Element);
-    if (!target || target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])')) return;
-    // Do not turn a player's seek/volume controls into a collection gesture.
-    if (target instanceof HTMLVideoElement && target.controls) return;
-    const item = imageAtContext(event);
-    if (!item) return;
+    const item = imageAtContext(event, null, target);
+    if (!item || onSliderHandle(path)) {pageOwnsGesture = true; return;}
     preparedDrag = {target, item, draggable:target.getAttribute('draggable'), userDrag:target.style.getPropertyValue('-webkit-user-drag'), priority:target.style.getPropertyPriority('-webkit-user-drag')};
     target.setAttribute('draggable', 'true');
     target.style.setProperty('-webkit-user-drag', 'element', 'important');
-  }, true);
+  });
   listen(document, 'pointerup', restoreDrag, true);
+  listen(document, 'pointercancel', () => {if (active?.phase !== 'dragging') restoreDrag();}, true);
   listen(window, 'blur', () => {restoreDrag(); if (active?.phase === 'dragging') dismiss();});
   listen(document, 'dragstart', event => {
-    if(updateLock)return;
-    if (event.composedPath().includes(active?.host) || event.composedPath().includes(noticeHost)) return;
-    const target = event.target instanceof Element ? event.target : null;
-    let found = preparedDrag && event.composedPath().includes(preparedDrag.target) ? preparedDrag.item : imageAtContext(event);
+    if(updateLock || pageOwnsGesture || event.defaultPrevented)return;
+    const path = event.composedPath();
+    if (path.includes(active?.host) || path.includes(noticeHost) || pageDragControl(path)) return;
+    const target = path.find(node => node instanceof Element);
+    if (!target) return;
+    if (!preparedDrag && onSliderHandle(path)) return;
+    if (preparedDrag && !path.includes(preparedDrag.target) && !target.contains(preparedDrag.target)) return;
+    let found = preparedDrag ? preparedDrag.item : imageAtContext(event, null, target);
     // Programmatic/native image drags may report a point outside their element.
     // The resolver deliberately rejects a pending framework image group. Its
     // native spacer/placeholder drag must not undo that decision here. Ordinary

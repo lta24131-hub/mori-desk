@@ -19,7 +19,11 @@ internal static class CaptureFeatureRuntimeTests {
     static T Field<T>(object instance,string name){return (T)instance.GetType().GetField(name,Hidden).GetValue(instance);}
     static object Call(CaptureWindow window,string name,params object[] values){return typeof(CaptureWindow).GetMethod(name,Hidden).Invoke(window,values);}
     static IEnumerable<DependencyObject> Tree(DependencyObject root){yield return root;foreach(object child in LogicalTreeHelper.GetChildren(root)){var node=child as DependencyObject;if(node!=null)foreach(var nested in Tree(node))yield return nested;}}
-    static HashSet<string> Buttons(CaptureWindow window){return new HashSet<string>(Tree((DependencyObject)window.Content).OfType<Button>().Select(button=>button.Name));}
+    static HashSet<string> Buttons(CaptureWindow window){
+        var buttons=Tree((DependencyObject)window.Content).OfType<Button>().ToArray();
+        var menu=buttons.Single(button=>button.Name=="CaptureMore").ContextMenu;
+        return new HashSet<string>(buttons.Select(button=>button.Name).Concat(menu.Items.OfType<MenuItem>().Select(item=>item.Name)));
+    }
     static CaptureFeatures None(){return new CaptureFeatures {SmartSelection=false,Rectangle=false,Ellipse=false,Lines=false,Pen=false,Text=false,Mosaic=false,Ocr=false,Translation=false,Scrolling=false,Pin=false,Collect=false};}
     static BitmapSource Pixels(){var data=new byte[400*300*4];for(int i=0;i<data.Length;i+=4){data[i]=41;data[i+1]=92;data[i+2]=170;data[i+3]=255;}var image=BitmapSource.Create(400,300,96,96,PixelFormats.Bgra32,null,data,1600);image.Freeze();return image;}
     sealed class FakeOutputs : ICaptureOutputActions {
@@ -67,6 +71,8 @@ internal static class CaptureFeatureRuntimeTests {
             foreach(string name in new[]{"CaptureTool_rect","CaptureTool_ellipse","CaptureTool_arrow","CaptureTool_pen","CaptureTool_text","CaptureTool_mosaic","LineMode_arrow","LineMode_line","CaptureOcr","CaptureTranslate","CaptureLanguage","CaptureScroll","CapturePin","CaptureCollect"})
                 check(!buttons.Contains(name),"disabled feature does not create an empty toolbar slot: "+name);
             check(new[]{"CaptureSave","CaptureCopy","CaptureCancel","CaptureUndo","CaptureRedo"}.All(buttons.Contains),"basic output, cancellation and crop history remain available with every optional feature off");
+            var more=(Button)LogicalTreeHelper.FindLogicalNode(f.Window,"CaptureMore");
+            check(!more.IsEnabled&&!f.Window.HandleCaptureKey(Key.F10,ModifierKeys.Shift),"basic capture cannot open an empty menu when redo is unavailable");
             check(Field<Border>(f.Window,"propertiesCard").Visibility==Visibility.Collapsed&&Tree(Field<StackPanel>(f.Window,"properties")).OfType<Button>().Count()==0,"basic screenshot allocates no annotation property buttons");
             foreach(var pair in new[]{Tuple.Create(Key.R,"rect"),Tuple.Create(Key.O,"ellipse"),Tuple.Create(Key.A,"arrow"),Tuple.Create(Key.L,"line"),Tuple.Create(Key.P,"pen"),Tuple.Create(Key.T,"text"),Tuple.Create(Key.M,"mosaic")}){
                 check(!f.Window.HandleCaptureKey(pair.Item1,ModifierKeys.None),"disabled tool shortcut is not active: "+pair.Item2);
