@@ -42,7 +42,7 @@ namespace Mori {
    // The unified type picker uses whole-library sections at the top level and
    // MediaFilter inside a category. Clear both without leaving scoped pages.
    if(WholeLibraryTypeFilterActive)mediaSection="assets";
-   similarId=colorId="";T("Search").Clear();Find<ComboBox>("MediaFilter").SelectedIndex=0;searchTimer.Stop();RefreshView();
+   ResetGalleryFilters();RefreshView();
   }
   void UpdateEmptyRecoveryPresentation(){
    bool filtered=HasGalleryFilters();

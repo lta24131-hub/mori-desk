@@ -14,6 +14,36 @@ using System.Windows.Threading;
 
 namespace Mori {
  public static class PreviewImageTests {
+  internal static void SourceReplacement(string output,Action<bool,string> check){
+   var folder=Directory.CreateDirectory(Path.Combine(output,"live-preview-"+Guid.NewGuid().ToString("N"))).FullName;
+   string original=Path.Combine(folder,"original.png"),replacement=Path.Combine(folder,"edited.png"),backup=Path.Combine(folder,"backup.png");
+   using(var bitmap=new Bitmap(2,2)){bitmap.SetPixel(0,0,System.Drawing.Color.Red);bitmap.Save(original,ImageFormat.Png);}
+   using(var bitmap=new Bitmap(3,3)){bitmap.SetPixel(0,0,System.Drawing.Color.Blue);bitmap.Save(replacement,ImageFormat.Png);}
+   using(var first=PreviewImage.OpenAsync(original,CancellationToken.None).GetAwaiter().GetResult())
+   using(var second=PreviewImage.Open(original)){
+    bool writeBlocked=false;
+    try{using(var writer=new FileStream(original,FileMode.Open,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete)){}}
+    catch(IOException error){writeBlocked=(error.HResult&0xffff)==32;}
+    check(writeBlocked,"a live GDI source cannot be overwritten in place");
+    File.Replace(replacement,original,backup);
+    check(((Bitmap)first.Image).GetPixel(0,0).R==255&&second.Image.Width==2,"both previews retain the old pixels across an atomic editor save");
+    using(var next=PreviewImage.OpenAsync(original,CancellationToken.None).GetAwaiter().GetResult())
+     check(next.Image.Width==3&&((Bitmap)next.Image).GetPixel(0,0).B==255,"a new preview reads the replacement at the same path");
+   }
+   using(var stream=new FileStream(backup,FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+    check(stream.Length>0,"closing the last preview releases the replaced file");
+
+   string gif=Path.Combine(folder,"animated.gif"),moved=Path.Combine(folder,"renamed.gif");
+   File.WriteAllBytes(gif,PreviewRenderingTests.AnimatedGif());
+   using(var animated=PreviewImage.OpenAsync(gif,CancellationToken.None).GetAwaiter().GetResult()){
+    File.Move(gif,moved);
+    check(animated.Image.GetFrameCount(FrameDimension.Time)==2,"renaming a live GIF preserves its animation frames");
+    animated.Image.SelectActiveFrame(FrameDimension.Time,1);
+    check(((Bitmap)animated.Image).GetPixel(0,0).B>200,"a renamed GIF can still decode its next frame");
+   }
+   using(var stream=new FileStream(moved,FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+    check(stream.Length>0,"closing a renamed GIF releases the original handle");
+  }
   static void Pump(int milliseconds){var frame=new DispatcherFrame();var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(milliseconds)};timer.Tick+=delegate{timer.Stop();frame.Continue=false;};timer.Start();Dispatcher.PushFrame(frame);}
   static bool Until(Func<bool> predicate,int milliseconds){var clock=System.Diagnostics.Stopwatch.StartNew();while(!predicate()&&clock.ElapsedMilliseconds<milliseconds)Pump(20);return predicate();}
   static bool HasImageHost(Window window){var grid=window.Content as Grid;return grid!=null&&grid.Children.OfType<DockPanel>().Any(panel=>panel.Children.OfType<WindowsFormsHost>().Any());}
@@ -40,6 +70,7 @@ namespace Mori {
   }
   public static void Run(string output,Action<bool,string> check){
    Directory.CreateDirectory(output);
+   SourceReplacement(output,check);
    byte[] bgra={30,70,180,255, 120,40,20,128};
    var source=BitmapSource.Create(2,1,96,96,PixelFormats.Bgra32,null,bgra,8);
    using(var result=PreviewImage.FromBitmapSource(source)){

@@ -52,10 +52,18 @@ namespace MoriDesk {
     try{
      main.SetSection("shortcuts");check(Visible(main).Count==1&&Visible(main)[0].Id==modelId,"local root shows only ungrouped shortcuts");
      var cards=(WrapPanel)main.Window.FindName("LocalCollectionList");check(cards.Children.Count==2,"local page displays classification cards");
+     var firstSnapshot=Field(main,"all");
+     var validate=typeof(MainWindow).GetMethod("IsCollectionDrag",Flags);
+     Func<string[],bool> valid=ids=>(bool)validate.Invoke(main,new object[]{new DataObject("Mori.AssetIds",ids)});
+     check(valid(new[]{modelId,imageId,dirId})&&!valid(new[]{modelId,managed})&&!valid(new[]{modelId,null})&&!valid(new[]{"unknown"})&&!valid(new string[0]),"only existing shortcuts are accepted, including mixed file and directory selections");
+     var index=Field(main,"selectionPositions");
+     check(index!=null&&valid(new[]{dirId})&&ReferenceEquals(index,Field(main,"selectionPositions")),"repeated drag checks reuse the current selection index");
+     check(cards.Children.OfType<Button>().Any(b=>b.ToolTip.ToString().StartsWith("项目参考 · 2 项",StringComparison.Ordinal))&&cards.Children.OfType<Button>().Any(b=>b.ToolTip.ToString().StartsWith("模型资料 · 0 项",StringComparison.Ordinal)),"the root retains both populated and empty folders with exact totals");
      var inspector=(StackPanel)main.Window.FindName("InspectorBody");check(ReferenceEquals(inspector.Children[inspector.Children.Count-1],main.Window.FindName("LocalAddressPanel")),"local address is the last inspector block");
      var address=(TextBox)main.Window.FindName("LocalAddress");address.ApplyTemplate();check(address.Template.FindName("InputBorder",address)==null,"local address has no editable-input frame");
      check(main.CreateGalleryMenu().Items.OfType<MenuItem>().Any(m=>Convert.ToString(m.Header).Contains("新建分类文件夹")),"blank context menu can create a local collection");
      main.OpenLocalCollection(group);check(Visible(main).Count==2&&Visible(main).All(a=>a.LocalCollection==group),"opening collection displays its contents only");
+     check(ReferenceEquals(firstSnapshot,Field(main,"all"))&&ReferenceEquals(index,Field(main,"selectionPositions")),"opening an unchanged collection reuses its snapshot and index");
      check(((Button)main.Window.FindName("NewLocalCollection")).Visibility==Visibility.Collapsed,"phone-style folders do not create confusing nested folders");
      main.OpenLocalCollection("");((TextBox)main.Window.FindName("Search")).Text="参考图";Call(main,"RefreshGallery");check(Visible(main).Any(a=>a.Id==imageId),"root search finds shortcuts inside folders");
      ((TextBox)main.Window.FindName("Search")).Clear();Call(main,"RefreshGallery");

@@ -52,14 +52,9 @@ namespace Mori {
     for(int i=0;i<filter.Items.Count;i++){int index=i;var choice=ViewChoice(Convert.ToString(((ComboBoxItem)filter.Items[i]).Content),"",filter.SelectedIndex==index,delegate{filter.SelectedIndex=index;});choice.IsEnabled=!busy;menu.Items.Add(choice);}
    }else{
     string[] sections={"assets","pictures","videos","audio","documents"},labels={"全部类型","图片（含动图）","视频","音频","文档"};
-    for(int i=0;i<sections.Length;i++){string section=sections[i];var choice=ViewChoice(labels[i],"",mediaSection==section,()=>SelectHomeTypeSection(section));choice.IsEnabled=!busy;menu.Items.Add(choice);}
+    for(int i=0;i<sections.Length;i++){string section=sections[i];var choice=ViewChoice(labels[i],"",mediaSection==section,()=>SwitchSection(section,true));choice.IsEnabled=!busy;menu.Items.Add(choice);}
    }
    return menu;
-  }
-  void SelectHomeTypeSection(string section){
-   string query=T("Search").Text;SetSection(section);
-   if(mediaSection!=section||view!="all"||bookmarkMode)return;
-   if(T("Search").Text!=query){T("Search").Text=query;searchTimer.Stop();RefreshView();}
   }
   internal ContextMenu CreateSelectionCategoryMenu(){
    var menu=Theme.Menu(Window);bool enabled=!busy&&selection.Count>0&&view!="trash";

@@ -5,6 +5,13 @@ using System.Reflection;
 
 namespace Mori {
  public static class PreviewRenderingTests {
+  // Two 1x1 GIF frames, red then blue, with a loop count and frame delays.
+  internal static byte[] AnimatedGif(){
+   return new byte[]{71,73,70,56,57,97,1,0,1,0,128,0,0,255,0,0,0,0,255,
+    33,255,11,78,69,84,83,67,65,80,69,50,46,48,3,1,0,0,0,
+    33,249,4,4,10,0,0,0,44,0,0,0,0,1,0,1,0,0,2,2,68,1,0,
+    33,249,4,4,10,0,0,0,44,0,0,0,0,1,0,1,0,0,2,2,76,1,0,59};
+  }
   static bool Near(Color actual,Color expected){return Math.Abs(actual.R-expected.R)<5&&Math.Abs(actual.G-expected.G)<5&&Math.Abs(actual.B-expected.B)<5;}
   static void Mouse(System.Windows.Forms.Control control,string method,System.Windows.Forms.MouseButtons button,int x,int y,int clicks=1){typeof(System.Windows.Forms.Control).GetMethod(method,BindingFlags.Instance|BindingFlags.NonPublic).Invoke(control,new object[]{new System.Windows.Forms.MouseEventArgs(button,clicks,x,y,0)});}
   public static void Run(Action<bool,string> check){
@@ -72,12 +79,7 @@ namespace Mori {
      }
     }
    }
-   // Two 1x1 GIF frames, red then blue. The stream stays alive just like preview.
-   byte[] gif={71,73,70,56,57,97,1,0,1,0,128,0,0,255,0,0,0,0,255,
-    33,255,11,78,69,84,83,67,65,80,69,50,46,48,3,1,0,0,0,
-    33,249,4,4,10,0,0,0,44,0,0,0,0,1,0,1,0,0,2,2,68,1,0,
-    33,249,4,4,10,0,0,0,44,0,0,0,0,1,0,1,0,0,2,2,76,1,0,59};
-   using(var stream=new MemoryStream(gif))using(var image=Image.FromStream(stream)){
+   using(var stream=new MemoryStream(AnimatedGif()))using(var image=Image.FromStream(stream)){
     check(ImageAnimator.CanAnimate(image)&&image.GetFrameCount(System.Drawing.Imaging.FrameDimension.Time)==2,"animated GIF fixture remains multi-frame");
     var view=new PreviewViewport(1,1);view.Resize(40,40);var control=new PreviewPicture(image,view){Size=new Size(40,40)};
     var handle=control.Handle;var animating=typeof(PreviewPicture).GetField("animating",BindingFlags.Instance|BindingFlags.NonPublic);

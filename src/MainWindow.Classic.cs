@@ -22,7 +22,7 @@ namespace Mori {
    if(single&&LocalCollectionsActive)L("CategoryInfo").Text="分类文件夹："+(library.LocalCollections().Where(f=>f.Id==items[0].LocalCollection).Select(f=>f.Name).FirstOrDefault()??"本地收藏外层");
    if(view!="trash"&&items.Any(a=>a.IsReference))B("Delete").Content=items.All(a=>a.IsReference)?"移除快捷收藏":"移除所选收藏";
   }
-  bool SaveClassicPending(){if(!HasUnsavedMetadata())return true;if(string.IsNullOrWhiteSpace(T("Name").Text)&&Selected().Count==1){Status("请先填写素材名称，再拖入收藏。");return false;}SaveMetadata();return true;}
+  bool SaveClassicPending(){if(!HasUnsavedMetadata())return true;if(string.IsNullOrWhiteSpace(T("Name").Text)&&Selected().Count==1){Status("请先填写素材名称，再拖入收藏。");return false;}return SaveMetadata();}
   internal void CollectClassicPaths(string[] paths,string folder){CollectClassicPaths(paths,folder,LocalCollectionsActive?localCollection:null);}
   internal void CollectClassicPaths(string[] paths,string folder,string collection){
    if(canvasProjectsMode)return;

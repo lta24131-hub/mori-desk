@@ -8,7 +8,14 @@ using System.Windows.Automation;
 namespace Mori {
  public partial class MainWindow {
   internal void SetBookmarkMode(bool value){SetSection(value?"bookmarks":"assets");}
-  internal void SetSection(string section){if(busy||!PrepareLibraryChange())return;HideCanvasProjects();HideBrowser();if(MoriDesk.Entry.BoardEnabled&&section!="bookmarks"){ShowBoard(section);return;}HideBoard();localCollection="";mediaSection=section;bookmarkMode=section=="bookmarks";Find<ComboBox>("MediaFilter").SelectedIndex=0;T("Search").Clear();Navigate(bookmarkMode?"home":"all");}
+  internal void SetSection(string section){SwitchSection(section,false);}
+  void SwitchSection(string section,bool keepSearch){
+   if(busy||!PrepareLibraryChange())return;
+   HideCanvasProjects();HideBrowser();
+   if(MoriDesk.Entry.BoardEnabled&&section!="bookmarks"){ShowBoard(section);return;}
+   HideBoard();localCollection="";mediaSection=section;bookmarkMode=section=="bookmarks";
+   NavigateGallery(bookmarkMode?"home":"all",keepSearch);
+  }
   internal void AddBookmark(string initial){
    if(canvasProjectsMode)return;
    if(busy||!PrepareLibraryChange())return;

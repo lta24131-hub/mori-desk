@@ -46,6 +46,13 @@ namespace MoriDesk {
    string appearance=Theme.Current;try{foreach(string mode in new[]{"light","dark"}){Theme.Set(mode);var gallery=new CanvasProjectsPage(store,(id,paths)=>true,data=>new string[0],data=>new string[0],()=>true,()=>true,()=>false,message=>{},mature);Evidence(gallery,store,mature,Path.Combine(root,"gallery-"+mode+".png"));}}finally{Theme.Set(appearance);}
    var current=mature.Create("成熟画布");string matureManifest=Path.Combine(mature.Root,current.Id,MatureCanvasStore.ManifestName);byte[] matureBefore=File.ReadAllBytes(matureManifest);byte[] png=Png(640,400,Colors.CornflowerBlue);CanvasProjectThumbnail.SaveMature(mature,current,Url(png));var saved=CanvasProjectThumbnail.ReadMature(mature,current.Id);
    check(saved!=null&&saved.PixelWidth<=320&&saved.PixelHeight<=320&&saved.IsFrozen&&HasColor(saved,(r,g,b)=>b>r+50),"saved mature scene PNG is validated, detached and decoded only at gallery size");
+   var exportedRow=new CanvasProjectRow{Id=current.Id,Name=current.Name,Updated=current.Updated};
+   var cached=CanvasProjectThumbnail.Read(store,mature,exportedRow);
+   var streamed=cached as BitmapImage;
+   check(cached!=null&&cached.IsFrozen&&cached.Format.BitsPerPixel==32&&(streamed==null||streamed.StreamSource==null),
+    "a cached scene preview holds only the budgeted 32-bit raster and releases the encoded PNG stream");
+   check(ReferenceEquals(cached,CanvasProjectThumbnail.Read(store,mature,exportedRow))&&cached.PixelWidth==320&&cached.PixelHeight==200&&HasColor(cached,(r,g,b)=>b>r+50),
+    "a cache hit reuses the same detached export at the expected size and color");
    check(File.ReadAllBytes(matureManifest).SequenceEqual(matureBefore),"mature preview is an optional sidecar and never edits scene metadata or timestamps");
    check(CanvasProjectThumbnail.ReadMature(new MatureCanvasStore(Path.Combine(root,"profile")),current.Id)!=null,"mature gallery thumbnail survives a fresh store and process-equivalent reopen");
    string pngPath=Path.Combine(mature.Root,current.Id,CanvasProjectThumbnail.ImageName);byte[] stablePng=File.ReadAllBytes(pngPath);string metaPath=Path.Combine(mature.Root,current.Id,CanvasProjectThumbnail.MetadataName);byte[] stableMeta=File.ReadAllBytes(metaPath);

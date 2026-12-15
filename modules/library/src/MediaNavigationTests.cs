@@ -36,8 +36,22 @@ namespace Mori {
      var image=fixtures.First(a=>a.Ext==".png");var gif=fixtures.First(a=>a.Ext==".gif");var video=fixtures.First(a=>a.Ext==".mp4");var pdf=fixtures.First(a=>a.Ext==".pdf");var audio=fixtures.First(a=>a.Ext==".mp3");
      check((string)Field(main,"mediaSection")=="assets"&&Visible(main).Count==overviewCount&&Visible(main).All(a=>a.Ext!=".pdf"&&!a.IsBookmark),"startup overview combines 2 pictures + 1 video + every supported audio format, excludes documents and URLs");
      var names=new[]{"All","Pictures","Videos","Audio","Bookmarks","Documents"};var parent=(Panel)((Button)main.Window.FindName("All")).Parent;
-     var expectedNavigation=new[]{"All","Pictures","Videos","Audio","CanvasNav","Bookmarks","Documents"}.Select(name=>(Button)main.Window.FindName(name)).Concat(new[]{(Button)Field(main,"referenceNav"),(Button)main.Window.FindName("Unfiled"),(Button)main.Window.FindName("Favorites")});
-     check(parent.Children.OfType<Button>().SequenceEqual(expectedNavigation),"complete navigation order is overview, pictures, videos, audio, projects, websites, documents, local shortcuts, unfiled and favorites");
+     var primary=new[]{"All","Favorites","Unfiled"}.Select(name=>(Button)main.Window.FindName(name)).ToArray();
+     var collection=(StackPanel)main.Window.FindName("SidebarCollectionLinks");
+     var grouped=new[]{"CanvasNav","ReferenceNav","Bookmarks"}.Select(name=>(Button)main.Window.FindName(name)).ToArray();
+     check(parent.Children.OfType<Button>().SequenceEqual(primary)&&collection.Children.OfType<Button>().SequenceEqual(grouped)&&
+      primary.Concat(grouped).All(b=>b.Visibility==Visibility.Visible&&b.IsEnabled&&b.Focusable),"material scope and collection links retain the visible order and keyboard access");
+     var legacy=(StackPanel)main.Window.FindName("LegacyHomeActions");
+     check(legacy.Visibility==Visibility.Collapsed&&new[]{"Pictures","Videos","Audio","Documents"}.All(name=>((Button)main.Window.FindName(name)).Parent==legacy),"legacy type actions do not duplicate the visible type picker");
+     string[] sections={"assets","pictures","videos","audio","documents"},labels={"全部类型","图片（含动图）","视频","音频","文档"};
+     for(int i=0;i<sections.Length;i++){
+      var choices=main.CreateHomeTypeMenu().Items.OfType<MenuItem>().ToArray();
+      check(choices.Select(x=>Convert.ToString(x.Header)).SequenceEqual(labels)&&choices.All(x=>x.IsEnabled&&x.Focusable),"type menu offers every supported type in order");
+      choices[i].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+      check((string)Field(main,"mediaSection")==sections[i]&&Visible(main).All(a=>MainWindow.SectionContains(a,sections[i]))&&
+       ((Button)main.Window.FindName("HomeTypePicker")).Visibility==Visibility.Visible,"visible type picker routes to "+sections[i]);
+     }
+     main.SetSection("assets");
      check(Convert.ToString(((Button)main.Window.FindName("CanvasNav")).Content)=="项目","canvas navigation is presented as projects without replacing a media filter");
      foreach(string name in names){var button=(Button)main.Window.FindName(name);button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));string section=name=="All"?"assets":name.ToLowerInvariant();
       check((string)Field(main,"mediaSection")==section&&Same(button.Background,Theme.Brush("AccentSoft")),"shortcut and active highlight: "+name);

@@ -11,7 +11,7 @@ using Mori;
 
 namespace MoriDesk {
  // Synthetic fixtures; included in SuiteTests and the VM reflection runner.
- // Both cases cover supported background writers, not arbitrary DB editors.
+ // Also simulate an aborted transaction and competing edits in temporary libraries.
  internal static class InspectorConcurrentMetadataTests {
   const BindingFlags Hidden=BindingFlags.Instance|BindingFlags.NonPublic;
   static object Field(MainWindow main,string name){return typeof(MainWindow).GetField(name,Hidden).GetValue(main);}
@@ -40,6 +40,39 @@ namespace MoriDesk {
    }finally{ThumbnailImage.CurrentLibrary=previousThumbnail;Environment.SetEnvironmentVariable("MORI_DESK_DATA",oldData);Entry.ClassicEnabled=classic;Entry.BoardEnabled=board;Entry.InteractiveShell=interactive;SynchronizationContext.SetSynchronizationContext(previousContext);Theme.Set(oldTheme);app.ShutdownMode=oldShutdown;}
   }
   internal static void Run(string root,Action<bool,string> check){
+   Fixture(Path.Combine(root,"aborted-save"),(library,main,asset,file)=>{
+    var snapshot=((List<Asset>)Field(main,"all")).Single();
+    library.Db.Exec("CREATE TEMP TRIGGER fail_save BEFORE UPDATE OF name ON assets BEGIN SELECT RAISE(ABORT,'fixture'); END");
+    Text(main,"Name").Text="unsaved name";
+    main.PendingInformationChoice=()=>MessageBoxResult.Yes;
+    try{
+     Save(main);
+     check(snapshot.Name==asset.Name&&Text(main,"Name").Text=="unsaved name"&&library.All().Single().Name==asset.Name,"failed save keeps the original snapshot, the database and the editable draft separate");
+     check(!main.RequestNavigate("favorites")&&(string)Field(main,"view")=="all"&&Text(main,"Name").Text=="unsaved name","failed save prevents navigation and leaves the draft available for retry");
+     Text(main,"Name").Text=asset.Name;Call(main,"Star");
+     check(snapshot.Favorite&&library.All().Single().Favorite,"a rejected star edit never changes the in-memory favorite flag");
+    }finally{library.Db.Exec("DROP TRIGGER fail_save");main.PendingInformationChoice=()=>MessageBoxResult.No;}
+    Text(main,"Name").Text="unsaved name";Save(main);
+    check(library.All().Single().Name=="unsaved name","the same draft can be saved after the failure clears");
+   });
+   Fixture(Path.Combine(root,"competing-edit"),(library,main,asset,file)=>{
+    Text(main,"Tags").Text="local tag";
+    using(var writer=new Library(library.Root)){
+     var other=writer.All().Single();other.Notes="new note";writer.Update(other);
+     Call(main,"Refresh",false);Save(main);
+     var stored=writer.All().Single();
+     check(stored.Notes=="new note"&&stored.Tags=="local tag","a tag draft cannot overwrite newer notes written by another window");
+     main.UndoLast();stored=writer.All().Single();
+     check(stored.Tags==asset.Tags&&stored.Notes=="new note","undo removes only the local edit and leaves the concurrent change intact");
+     Text(main,"Notes").Text="local note";stored.Notes="second external note";writer.Update(stored);
+     main.PendingInformationChoice=()=>MessageBoxResult.Yes;
+     try{
+      check(!main.RequestNavigate("favorites")&&Text(main,"Notes").Text=="local note"&&writer.All().Single().Notes=="second external note","a same-field conflict preserves both versions and blocks navigation");
+     }finally{main.PendingInformationChoice=()=>MessageBoxResult.No;}
+     main.SetSection("assets");
+     check(((List<Asset>)Field(main,"all")).Single().Notes=="second external note","explicit discard reloads the newest saved version after a conflict");
+    }
+   });
    Fixture(Path.Combine(root,"supported-writers"),(library,main,asset,file)=>{
     byte[] original=File.ReadAllBytes(file),managed=File.ReadAllBytes(library.FullPath(asset));
     Text(main,"Tags").Text="draft while browser saves";

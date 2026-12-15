@@ -75,7 +75,12 @@ namespace MoriDesk {
    if(string.IsNullOrEmpty(metadata.ContentHash)){if(metadata.ManifestHash!=Hash(manifest))return null;}
    else{var json=new JavaScriptSerializer{MaxJsonLength=MatureCanvasStore.MaximumSceneBytes*2,RecursionLimit=48};var document=json.Deserialize<MatureCanvasDocument>(Encoding.UTF8.GetString(manifest));if(document==null||document.Id!=id||metadata.ContentHash!=ContentHash(document))return null;}
    if(metadata.Empty)return null;
-   byte[] bytes=ReadBounded(Path.Combine(folder,ImageName),MaximumBytes);if(metadata.ImageHash!=Hash(bytes))return null;return DecodePng(bytes);
+   byte[] bytes=ReadBounded(Path.Combine(folder,ImageName),MaximumBytes);if(metadata.ImageHash!=Hash(bytes))return null;
+   // BitmapImage keeps StreamSource even after OnLoad and Dispose. Copy just
+   // the card-sized pixels so the cache owns exactly four bytes per pixel.
+   var pixels=DecodePng(bytes);
+   if(pixels.Format!=PixelFormats.Bgra32)pixels=new FormatConvertedBitmap(pixels,PixelFormats.Bgra32,null,0);
+   var detached=new WriteableBitmap(pixels);detached.Freeze();return detached;
   }
   static string Stamp(string file){Safe(file);if(!File.Exists(file))return "missing";var info=new FileInfo(file);return info.Length.ToString(CultureInfo.InvariantCulture)+":"+info.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture);}
   internal static string CacheKey(FreeCanvasStore store,MatureCanvasStore matureStore,CanvasProjectRow row){string folder=Folder(store.Root,row.Id);return folder+"|"+row.Updated+"|"+Stamp(Path.Combine(folder,matureStore!=null&&matureStore.Exists(row.Id)?MatureCanvasStore.ManifestName:"project.json"))+"|"+Stamp(Path.Combine(folder,MetadataName));}

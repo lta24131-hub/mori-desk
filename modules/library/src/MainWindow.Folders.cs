@@ -19,8 +19,9 @@ namespace Mori {
    reloadingFolders=true;
    try{
     tree.Items.Clear();var added=new HashSet<string>();TreeViewItem target=null;
+    var children=folders.ToLookup(f=>f.Parent,StringComparer.Ordinal);
     Action<ItemCollection,string> build=null;build=delegate(ItemCollection items,string parent){
-     foreach(var f in folders.Where(c=>c.Parent==parent)){
+     foreach(var f in children[parent]){
       if(!added.Add(f.Id))continue;bool open;
       var node=new TreeViewItem{Header=f.Name,Tag=f.Id,ToolTip=f.Name,AllowDrop=true,IsExpanded=ancestors.Contains(f.Id)||!expanded.TryGetValue(f.Id,out open)||open};
       node.Drop+=FolderDrop;items.Add(node);build(node.Items,f.Id);

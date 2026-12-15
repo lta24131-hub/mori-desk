@@ -39,7 +39,7 @@ namespace Mori {
    if(!PrepareLibraryChange())return;
    ThumbnailImage.RetryFailedThumbnails();
    var scroll=VisualChild<ScrollViewer>(Find<ListBox>("Gallery"));double offset=scroll==null?0:scroll.VerticalOffset;
-   string next=library.Db.Query("PRAGMA data_version")[0]["data_version"];if(dataVersion!=""&&next!=dataVersion)history.Clear();dataVersion=next;
+   ObserveExternalVersion(library.Db.Query("PRAGMA data_version")[0]["data_version"]);
    ReloadFolders();Refresh(true);Find<ListBox>("Gallery").UpdateLayout();if(scroll!=null)scroll.ScrollToVerticalOffset(offset);Status("已刷新 · 重试缺失缩略图，保留当前分类与筛选");
   }
   internal ContextMenu CreateGalleryMenu(){

@@ -38,7 +38,7 @@ namespace Mori {
    string file=null,phase="capture";
    try{
     // Save edits without opening a modal while the OLE source is waiting.
-    if(!SaveClassicPending()){DesktopDropNotice("图片未收藏：请先填写右侧素材名称，再拖入图片。",true);return;}
+    if(!SaveClassicPending()){DesktopDropNotice("图片未收藏，请先保存右侧的素材信息，再拖入图片。",true);return;}
     var image=DesktopImageDrop.Capture(e.Data);e.Effects=DragDropEffects.Copy;
     DesktopDropLog.Write(library.Root,"captured");
     var node=FolderNode(e.OriginalSource as DependencyObject,Find<TreeView>("Folders"));

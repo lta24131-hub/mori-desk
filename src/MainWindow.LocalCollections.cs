@@ -22,29 +22,46 @@ namespace Mori {
    Window.PreviewDragOver+=LocalCollectionDragOver;
    Window.PreviewDrop+=LocalCollectionDrop;
   }
-  IEnumerable<Asset> FilterLocalCollections(IEnumerable<Asset> query,string search){
-   if(!LocalCollectionsActive)return query;
-   if(localCollection!=""&&!library.LocalCollections().Any(f=>f.Id==localCollection))localCollection="";
+  IEnumerable<Asset> FilterLocalCollections(IEnumerable<Asset> query,List<LocalCollection> folders,bool search){
+   if(folders==null)return query;
+   if(localCollection!=""&&!folders.Any(f=>f.Id==localCollection))localCollection="";
    // Searching the root also finds items inside folders; ordinary browsing
    // shows each shortcut only once, at the root or inside its collection.
-   return localCollection==""&&search.Length>0?query:query.Where(a=>(a.LocalCollection??"")==localCollection);
+   return localCollection==""&&search?query:query.Where(a=>(a.LocalCollection??"")==localCollection);
   }
-  void UpdateLocalCollections(){
+  sealed class LocalFolderSummary {
+   internal int Count;
+   internal readonly List<Asset> Preview=new List<Asset>(4);
+  }
+  int BuildLocalCollectionCards(WrapPanel panel,List<LocalCollection> folders,string search){
+   // Count in one scan. Only the first four assets, in library order, are
+   // needed for each mosaic. Preserve the sorted folder order and empty cards.
+   var shown=folders.Where(f=>search.Length==0||f.Name.IndexOf(search,StringComparison.CurrentCultureIgnoreCase)>=0).ToList();
+   var summaries=shown.ToDictionary(f=>f.Id,f=>new LocalFolderSummary(),StringComparer.Ordinal);
+   int total=0;
+   foreach(var asset in all){
+    if(!asset.IsReference)continue;
+    total++;
+    LocalFolderSummary summary;
+    if(string.IsNullOrEmpty(asset.LocalCollection)||!summaries.TryGetValue(asset.LocalCollection,out summary))continue;
+    summary.Count++;
+    if(summary.Preview.Count<4)summary.Preview.Add(asset);
+   }
+   foreach(var folder in shown)panel.Children.Add(LocalCollectionCard(folder,summaries[folder.Id]));
+   return total;
+  }
+  void UpdateLocalCollections(List<LocalCollection> folders,string search){
    var page=Find<StackPanel>("LocalCollectionPage");if(page==null)return;
-   page.Visibility=LocalCollectionsActive?Visibility.Visible:Visibility.Collapsed;
-   var panel=Find<WrapPanel>("LocalCollectionList");panel.Children.Clear();if(!LocalCollectionsActive)return;
-   var folders=library.LocalCollections();var current=folders.FirstOrDefault(f=>f.Id==localCollection);
+   page.Visibility=folders!=null?Visibility.Visible:Visibility.Collapsed;
+   var panel=Find<WrapPanel>("LocalCollectionList");panel.Children.Clear();if(folders==null)return;
+   var current=folders.FirstOrDefault(f=>f.Id==localCollection);
    L("LocalCollectionBreadcrumb").Text=current==null?"":"/  "+current.Name;
    B("LocalCollectionBack").Content="本地收藏";
    B("LocalCollectionBack").ToolTip=current==null?"本地收藏根目录":"返回本地收藏；也可拖到这里移出分类文件夹";
    B("NewLocalCollection").Visibility=current==null?Visibility.Visible:Visibility.Collapsed;
-   string search=T("Search").Text.Trim();if(AssetSearch.Parse(search).IsEmpty)search=string.Empty;
-   if(current==null)foreach(var folder in folders.Where(f=>search.Length==0||f.Name.IndexOf(search,StringComparison.CurrentCultureIgnoreCase)>=0)){
-    var items=all.Where(a=>a.IsReference&&a.LocalCollection==folder.Id).ToList();
-    panel.Children.Add(LocalCollectionCard(folder,items));
-   }
+   int count=current==null?BuildLocalCollectionCards(panel,folders,search):visible.Count;
    Find<ScrollViewer>("LocalCollectionScroll").Visibility=panel.Children.Count>0?Visibility.Visible:Visibility.Collapsed;
-   L("ViewCount").Text=(current==null?all.Count(a=>a.IsReference):visible.Count)+" 项";
+   L("ViewCount").Text=count+" 项";
    if(visible.Count==0){L("EmptyTitle").Text=search!=""?"没有匹配的文件":current!=null?"把文件拖进这个分类":"把文件拖到这里收藏";
     L("EmptyHint").Text=search!=""?"可以按名称、标签或本地地址搜索。":current!=null?"只整理快捷方式，不移动电脑上的原文件。":"空白处右键新建分类文件夹，再把快捷方式拖进去。";
     B("EmptyImport").Visibility=Visibility.Collapsed;
@@ -52,11 +69,11 @@ namespace Mori {
     if(current==null&&panel.Children.Count>0)Find<StackPanel>("Empty").Visibility=Visibility.Collapsed;
    }
   }
-  Button LocalCollectionCard(LocalCollection folder,List<Asset> items){
+  Button LocalCollectionCard(LocalCollection folder,LocalFolderSummary items){
    var button=new Button{Width=132,Padding=new Thickness(8),Margin=new Thickness(0,0,12,8),Background=Brushes.Transparent,Tag=new LocalCollectionTarget{Id=folder.Id},ToolTip=folder.Name+" · "+items.Count+" 项\n点击打开 · 拖入分类 · 右键管理"};
    System.Windows.Automation.AutomationProperties.SetName(button,"分类文件夹 "+folder.Name+"，"+items.Count+" 项");
    var body=new StackPanel();var mosaic=new UniformGrid{Rows=2,Columns=2,Margin=new Thickness(8)};
-   foreach(var asset in items.Take(4)){
+   foreach(var asset in items.Preview){
     var cell=new Border{Margin=new Thickness(3),CornerRadius=new CornerRadius(4),ClipToBounds=true};cell.SetResourceReference(Border.BackgroundProperty,"Panel");
     if(MediaTypes.Contains(asset,"pictures"))cell.Child=new ThumbnailImage{DataContext=asset,Stretch=Stretch.UniformToFill};
     else{var icon=new TextBlock{Text=asset.IsDirectory?"\uE8B7":asset.IsVideo?"\uE714":asset.IsAudio?"\uE8D6":asset.FileGlyph,FontFamily=new FontFamily("Segoe MDL2 Assets"),FontSize=18,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};icon.SetResourceReference(TextBlock.ForegroundProperty,"Accent");cell.Child=icon;}
@@ -68,7 +85,13 @@ namespace Mori {
    var count=new TextBlock{Text=items.Count+" 项",TextAlignment=TextAlignment.Center,FontSize=11};count.SetResourceReference(TextBlock.ForegroundProperty,"Muted");body.Children.Add(count);button.Content=body;button.Click+=delegate{OpenLocalCollection(folder.Id);};
    return button;
   }
-  internal void OpenLocalCollection(string id){if(!LocalCollectionsActive||busy||!PrepareLibraryChange())return;if(id!=""&&!library.LocalCollections().Any(f=>f.Id==id))return;localCollection=id;selection.Clear();anchor="";pressed=null;T("Search").Clear();Refresh(true);var scroll=VisualChild<ScrollViewer>(Find<ListBox>("Gallery"));if(scroll!=null)scroll.ScrollToTop();Find<ListBox>("Gallery").Focus();}
+  internal void OpenLocalCollection(string id){
+   if(!LocalCollectionsActive||busy||!PrepareLibraryChange())return;
+   if(id!=""&&!library.LocalCollections().Any(f=>f.Id==id))return;
+   localCollection=id;selection.Clear();anchor="";pressed=null;T("Search").Clear();searchTimer.Stop();
+   RefreshNavigation();
+   var scroll=VisualChild<ScrollViewer>(Find<ListBox>("Gallery"));if(scroll!=null)scroll.ScrollToTop();Find<ListBox>("Gallery").Focus();
+  }
   internal string CreateLocalCollection(string name,string[] ids){if(canvasProjectsMode)return "";string id="";Edit("新建分类文件夹",()=>{id=library.CreateLocalCollection(name);if(ids!=null&&ids.Length>0)library.MoveToLocalCollection(ids,id);});Refresh(true);return id;}
   void NewLocalCollection(bool includeSelected){if(canvasProjectsMode||busy||!PrepareLibraryChange())return;string name=Prompt("新建分类文件夹","只在本地收藏内整理，不改变电脑上的文件位置。","新建分类");if(name==null)return;try{CreateLocalCollection(name,includeSelected?selection.ToArray():null);}catch(Exception ex){Status(ex.Message);}}
   internal void MoveLocalCollection(string[] ids,string target){if(canvasProjectsMode||busy)return;try{if(!SaveClassicPending())return;Edit(target==""?"移回本地收藏外层":"移入分类文件夹",()=>library.MoveToLocalCollection(ids,target));Refresh(true);}catch(Exception ex){Status(ex.Message);}}
@@ -81,7 +104,17 @@ namespace Mori {
   }
   string LocalCollectionAt(DependencyObject source){if(!LocalCollectionsActive)return null;for(var d=source;d!=null;d=SelectionParent(d)){var element=d as FrameworkElement;var target=element==null?null:element.Tag as LocalCollectionTarget;if(target!=null)return target.Id;}return null;}
   internal string ExternalLocalCollectionTarget(DependencyObject source){if(!LocalCollectionsActive)return null;return LocalCollectionAt(source)??localCollection;}
-  bool IsCollectionDrag(IDataObject data){if(!data.GetDataPresent("Mori.AssetIds"))return false;var ids=data.GetData("Mori.AssetIds") as string[];return ids!=null&&ids.Length>0&&ids.All(id=>all.Any(a=>a.Id==id&&a.IsReference));}
+  bool IsCollectionDrag(IDataObject data){
+   if(!data.GetDataPresent("Mori.AssetIds"))return false;
+   var ids=data.GetData("Mori.AssetIds") as string[];
+   if(ids==null||ids.Length==0)return false;
+   var positions=AssetPositions();
+   foreach(string id in ids){
+    int position;
+    if(id==null||!positions.TryGetValue(id,out position)||!all[position].IsReference)return false;
+   }
+   return true;
+  }
   void LocalCollectionDragOver(object sender,DragEventArgs e){if(e.Handled||canvasProjectsMode||!LocalCollectionsActive||!e.Data.GetDataPresent("Mori.AssetIds"))return;string target=LocalCollectionAt(e.OriginalSource as DependencyObject);HighlightLocalCollection(e.OriginalSource as DependencyObject);if(target==null)return;e.Handled=true;e.Effects=!busy&&IsCollectionDrag(e.Data)?((e.AllowedEffects&DragDropEffects.Move)!=0?DragDropEffects.Move:ShortcutDropEffect(e.AllowedEffects)):DragDropEffects.None;}
   void LocalCollectionDrop(object sender,DragEventArgs e){if(e.Handled||canvasProjectsMode||!LocalCollectionsActive||!e.Data.GetDataPresent("Mori.AssetIds"))return;string target=LocalCollectionAt(e.OriginalSource as DependencyObject);HighlightLocalCollection(null);if(target==null)return;e.Handled=true;if(busy||!IsCollectionDrag(e.Data))return;var ids=(string[])e.Data.GetData("Mori.AssetIds");Window.Dispatcher.BeginInvoke(new Action(()=>MoveLocalCollection(ids,target)));}
   Button localDropHighlight;

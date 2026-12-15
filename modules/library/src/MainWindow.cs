@@ -50,7 +50,7 @@ namespace Mori {
    // Set the initial order before binding refresh handlers; the inspector and
    // local-collection hosts are not initialized yet during construction.
    Find<ComboBox>("Sort").SelectedIndex=settings.DefaultSort;
-   Find<ComboBox>("Sort").SelectionChanged+=delegate{RefreshView();};Find<ComboBox>("MediaFilter").SelectionChanged+=delegate{RefreshView();};
+   Find<ComboBox>("Sort").SelectionChanged+=delegate{RefreshView();};Find<ComboBox>("MediaFilter").SelectionChanged+=delegate{if(!resettingGalleryFilters)RefreshView();};
    var gallery=Find<ListBox>("Gallery");gallery.PreviewMouseLeftButtonDown+=GalleryDown;Window.PreviewMouseMove+=GalleryMove;Window.PreviewMouseLeftButtonUp+=GalleryUp;gallery.PreviewMouseRightButtonDown+=GalleryRight;
    var sizeSlider=Find<Slider>("ThumbnailSize");sizeSlider.Value=thumbnailSize;L("ThumbnailSizeLabel").Text=thumbnailSize+" px";
    layoutTimer.Interval=TimeSpan.FromMilliseconds(65);layoutTimer.Tick+=delegate{layoutTimer.Stop();BuildRows(true);};
@@ -78,12 +78,18 @@ namespace Mori {
    // Later handlers may cancel exit (capture confirmation / canvas save).
    // Keep synchronization alive until the window has actually closed.
    Window.Closed+=delegate{externalTimer.Stop();searchTimer.Stop();layoutTimer.Stop();sizeSaveTimer.Stop();sidebarSaveTimer.Stop();};
-   externalTimer.Interval=TimeSpan.FromSeconds(3);externalTimer.Tick+=delegate{CheckLibraryRoute();if(busy)return;if(tray!=null&&(!Window.IsVisible||Window.WindowState==WindowState.Minimized)){SuspendBackground();return;}string next=library.Db.Query("PRAGMA data_version")[0]["data_version"];if(dataVersion!=""&&next!=dataVersion){history.Clear();if(canvasProjectsMode)RefreshCanvasProjects();else if(boardMode)boardPage.Refresh();else if(referenceMode)referencePage.Refresh();else{ReloadFolders();Refresh(false);if(!refreshDeferred)Status("已同步浏览器收藏");}}dataVersion=next;};externalTimer.Start();
+   externalTimer.Interval=TimeSpan.FromSeconds(3);externalTimer.Tick+=delegate{PollLibraryChanges();};externalTimer.Start();
    B("RestoreTrash").Click+=delegate{RestoreTrash();};
    InitializeInspectorPreview();ReloadFolders();Refresh(true);if(!string.IsNullOrEmpty(library.DeletionRecoveryWarning))Status("上次删除的文件清理未完成："+library.DeletionRecoveryWarning);InitializeDesk();
   }
   string CurrentFolder(){return view.Length==32?view:"";}
-  void Navigate(string target){HideCanvasProjects();HideBrowser();HideBoard();HideReferences();EndFolderManaging();view=target;similarId=colorId="";selection.Clear();anchor="";pressed=null;if(!bookmarkMode&&target!="all")mediaSection="media";T("Search").Clear();Find<ComboBox>("MediaFilter").SelectedIndex=0;Refresh(true);ReloadFolders();UpdateNavigationHint();}
+  void Navigate(string target){NavigateGallery(target,false);}
+  void NavigateGallery(string target,bool keepSearch){
+   HideCanvasProjects();HideBrowser();HideBoard();HideReferences();EndFolderManaging();
+   view=target;selection.Clear();anchor="";pressed=null;
+   if(!bookmarkMode&&target!="all")mediaSection="media";
+   ResetGalleryFilters(keepSearch);RefreshNavigation();ReloadFolders();UpdateNavigationHint();
+  }
   void FolderDrop(object sender,DragEventArgs e){var node=sender as TreeViewItem;if(e.Handled||canvasProjectsMode||node==null||busy)return;string folder=(string)node.Tag;if(e.Data.GetDataPresent("Mori.AssetIds")){Edit("添加到分类："+node.Header,()=>library.AddToFolder((string[])e.Data.GetData("Mori.AssetIds"),folder));Refresh(false);RefreshCategoryLabel();e.Handled=true;}else if(IsLocalFileDrop(e.Data)){CollectLocalPaths((string[])e.Data.GetData(DataFormats.FileDrop));e.Handled=true;}}
   void RefreshCore(bool inspector) {
    galleryNavigationGeneration++;
@@ -94,31 +100,37 @@ namespace Mori {
    // Keep the current selection/results until the user saves or explicitly discards it.
    if(!inspector&&HasUnsavedMetadata()){refreshDeferred=true;Status("右侧信息尚未保存，列表刷新会在保存或放弃编辑后继续。");return;}
    refreshDeferred=false;
-   bool metadataRefreshed=!metadataLoaded||metadataReloadRequired;
-   LoadMetadataForRefresh();IEnumerable<Asset> query=all.Where(a=>a.Deleted==(view=="trash")&&a.IsBookmark==bookmarkMode);
+   bool metadataRefreshed=LoadMetadataForRefresh(inspector);
+   IEnumerable<Asset> query=all.Where(a=>a.Deleted==(view=="trash")&&a.IsBookmark==bookmarkMode);
    if(view=="favorites")query=query.Where(a=>a.Favorite);
    string search=T("Search").Text.Trim();var searchQuery=AssetSearch.Parse(search);
    if(view=="unfiled"||(bookmarkMode&&view=="home"&&searchQuery.IsEmpty)){var ids=library.Classified();query=query.Where(a=>!ids.Contains(a.Id));}
    if(!bookmarkMode)query=query.Where(a=>SectionContains(a,mediaSection));
    // Visibility is a preference for the aggregate page, never a media type or deletion flag.
    if(!bookmarkMode&&view=="all"&&mediaSection=="assets")query=query.Where(a=>!a.HiddenFromAll);
-   query=FilterLocalCollections(query,searchQuery.IsEmpty?string.Empty:search);
+   var localFolders=LocalCollectionsActive?library.LocalCollections():null;
+   query=FilterLocalCollections(query,localFolders,!searchQuery.IsEmpty);
    if(CurrentFolder()!=""){var ids=library.Members(view,!bookmarkMode||!searchQuery.IsEmpty);query=query.Where(a=>ids.Contains(a.Id));}
    if(!searchQuery.IsEmpty)query=query.Where(searchQuery.Matches);
    int kind=Find<ComboBox>("MediaFilter").SelectedIndex;if(kind==1)query=query.Where(a=>SectionContains(a,"pictures"));else if(kind==2)query=query.Where(IsVideo);else if(kind==3)query=query.Where(a=>SectionContains(a,"documents"));else if(kind==4)query=query.Where(a=>a.IsAudio);
    int sort=Find<ComboBox>("Sort").SelectedIndex;if(sort==1)query=query.OrderBy(a=>a.Added);else if(sort==2)query=query.OrderBy(a=>a.Name,StringComparer.CurrentCultureIgnoreCase);else if(sort==3)query=query.OrderByDescending(a=>a.Bytes);
    if(similarId!=""){var target=all.FirstOrDefault(a=>a.Id==similarId);query=ImageSimilarityIndex.HasIndex(target,false)?query.Where(a=>ImageSimilarityIndex.HasIndex(a,false)).OrderBy(a=>Library.Similarity(target.Perceptual,a.Perceptual)):Enumerable.Empty<Asset>();}
    if(colorId!=""){var target=all.FirstOrDefault(a=>a.Id==colorId);query=ImageSimilarityIndex.HasIndex(target,true)?query.Where(a=>ImageSimilarityIndex.HasIndex(a,true)).OrderBy(a=>ColorDistance(target.Color,a.Color)):Enumerable.Empty<Asset>();}
-   visible=query.ToList();if(mediaSection=="shortcuts")visible=visible.OrderByDescending(a=>a.IsDirectory).ToList();var visibleIds=new HashSet<string>(visible.Select(a=>a.Id));bool selectionChanged=selection.RemoveWhere(id=>!visibleIds.Contains(id))>0;ApplyGallerySelection();
+   if(mediaSection=="shortcuts")query=query.OrderByDescending(a=>a.IsDirectory);
+   visible=query.ToList();
+   bool selectionChanged=PruneGallerySelection();
+   ApplyGallerySelection();
    string title=bookmarkMode&&(view=="home"||view=="all")?"网址收藏":view=="all"?(mediaSection=="pictures"?"图片 · 含动图":mediaSection=="videos"?"视频":mediaSection=="audio"?"音频":mediaSection=="documents"?"文档":mediaSection=="shortcuts"?"本地收藏":"全部素材"):view=="unfiled"?"未分类":view=="favorites"?"星标收藏":view=="trash"?"回收站":library.Folders().Where(f=>f.Id==view).Select(f=>f.Name).FirstOrDefault()??"分类";
    L("ViewTitle").Text=similarId!=""?"相似图片":colorId!=""?"相近颜色":title;L("ViewCount").Text=visible.Count+" 个素材 · "+Asset.Size(visible.Sum(a=>a.Bytes));
    Find<StackPanel>("Empty").Visibility=visible.Count==0?Visibility.Visible:Visibility.Collapsed;
    L("EmptyTitle").Text=all.Count==0?"给灵感一个整齐的家":"这里还没有素材";L("EmptyHint").Text=all.Count==0?"拖入电脑文件 → 本地收藏，只保存位置。\n点击“导入素材” → 在图库保存一份副本。":"可以导入素材、添加分类，或清除搜索和筛选。";
    B("EmptyImport").Content=all.Count==0?"导入第一批素材":"导入素材";B("ClearFilter").Visibility=HasGalleryFilters()?Visibility.Visible:Visibility.Collapsed;
    foreach(string name in new[]{"All","Unfiled","Favorites","Trash"})B(name).SetResourceReference(Button.BackgroundProperty,name.ToLowerInvariant()==view?"AccentSoft":"Panel");
-   UpdateBookmarkPage();
+   UpdateBookmarkPage(!searchQuery.IsEmpty);
    if(bookmarkMode){L("ViewCount").Text=visible.Count+" 个网址";if(visible.Count==0){L("EmptyTitle").Text=search!=""?"没有匹配的网址":view=="trash"?"回收站为空":"这里还没有网址";L("EmptyHint").Text=search!=""?"试试其他关键词，或清除筛选。":"点击“收藏网址”，或从本机 Chrome 导入书签。\n网址可拖到上方文件夹中整理。";B("EmptyImport").Content="收藏网址";}}
-   UpdateNavigationScope();UpdateLocalCollections();UpdateBookmarkBrowserStatus();UpdateEmptyRecoveryPresentation();BuildRows();if(inspector||selectionChanged||metadataRefreshed)UpdateInspector();else UpdateBatchActions();
+   UpdateNavigationScope();UpdateLocalCollections(localFolders,searchQuery.IsEmpty?string.Empty:search);
+   UpdateBookmarkBrowserStatus(!searchQuery.IsEmpty);UpdateEmptyRecoveryPresentation();BuildRows();
+   if(inspector||selectionChanged||metadataRefreshed)UpdateInspector();else UpdateBatchActions();
   }
   void QueueLayout(){if(canvasProjectsMode||backgroundSuspended)return;layoutTimer.Stop();layoutTimer.Start();}
   void SaveThumbnailSize(){sizeSaveTimer.Stop();if(!sizeDirty)return;sizeDirty=false;if(PreviewMode)return;try{var settings=Settings.Load();settings.ThumbnailSize=thumbnailSize;settings.Save();}catch(Exception ex){Status("缩略图大小暂未保存："+ex.Message);}}
@@ -236,7 +248,55 @@ namespace Mori {
   }
   void Categorize(){ChooseCategory(false);}
   string FolderLabel(Category f,List<Category> allFolders){string label=f.Name;var seen=new HashSet<string>{f.Id};while(!string.IsNullOrEmpty(f.Parent)){f=allFolders.FirstOrDefault(x=>x.Id==f.Parent);if(f==null||!seen.Add(f.Id))break;label=f.Name+" / "+label;}return label;}
-  void SaveMetadata(){if(canvasProjectsMode||busy)return;var items=Selected();if(items.Count==0)return;if(items.Count==1&&string.IsNullOrWhiteSpace(T("Name").Text)){Status("名称不能为空");return;}Edit("保存信息",delegate{foreach(var a in items){if(items.Count==1){if(string.IsNullOrWhiteSpace(T("Name").Text)){Status("名称不能为空");return;}a.Name=T("Name").Text.Trim();a.Notes=T("Notes").Text;a.Source=T("Source").Text;a.Tags=T("Tags").Text;}else a.Tags=string.Join(", ",(a.Tags+","+T("Tags").Text).Split(new[]{',','，',';'},StringSplitOptions.RemoveEmptyEntries).Select(t=>t.Trim()).Distinct(StringComparer.OrdinalIgnoreCase));library.Update(a);}});Refresh(true);Find<ListBox>("Gallery").Focus();}
+  // The inspector compares its draft to the current snapshot. Keep that
+  // snapshot intact until the entire undoable edit has committed.
+  bool CommitMetadata(string label,List<Asset> items,Action<Asset,Asset> change){
+   string external=null;
+   try{
+    Edit(label,delegate{
+     // UndoHistory runs this callback inside the write transaction. Only
+     // re-read the library if another write has intervened since selection.
+     string local;
+     var newer=SnapshotIsCurrent(out external,out local)?null:library.All().ToDictionary(a=>a.Id);
+     foreach(var source in items){
+      var current=source;
+      if(newer!=null&&(!newer.TryGetValue(source.Id,out current)||current.Deleted!=source.Deleted||current.ReferencePath!=source.ReferencePath))
+       throw new InvalidOperationException("素材已移除或位置已更改，请先核对原文件。");
+      var edit=new Asset{Id=current.Id,ReferencePath=current.ReferencePath,Name=current.Name,Tags=current.Tags,
+       Notes=current.Notes,Source=current.Source,Favorite=current.Favorite};
+      change(source,edit);
+      library.Update(edit);
+     }
+     // Clear only history preceding this edit. Record appends the new
+     // undo entry after the callback and transaction both succeed.
+     if(external!=dataVersion)history.Clear();
+    });
+   }catch(Exception error){Status(label+"失败，当前内容已保留。"+error.Message);return false;}
+   if(external!=dataVersion){dataVersion=external;ReloadFolders();}
+   Refresh(true);
+   return true;
+  }
+  static string MergeDraft(string field,string original,string draft,string current){
+   if(draft==original)return current;
+   if(current==original||current==draft)return draft;
+   throw new InvalidOperationException(field+"已在其他窗口更改。请先复制草稿，刷新后再编辑。");
+  }
+  bool SaveMetadata(){
+   if(canvasProjectsMode||busy)return false;
+   var items=Selected();if(items.Count==0)return false;
+   if(items.Count==1&&string.IsNullOrWhiteSpace(T("Name").Text)){Status("名称不能为空");return false;}
+   string tags=T("Tags").Text;
+   bool saved=CommitMetadata("保存信息",items,delegate(Asset source,Asset edit){
+    if(items.Count==1){
+     edit.Name=MergeDraft("名称",source.Name,T("Name").Text.Trim(),edit.Name);
+     edit.Notes=MergeDraft("备注",source.Notes,T("Notes").Text,edit.Notes);
+     edit.Source=MergeDraft("来源",source.Source,T("Source").Text,edit.Source);
+     edit.Tags=MergeDraft("标签",source.Tags,tags,edit.Tags);
+    }else edit.Tags=string.Join(", ",(edit.Tags+","+tags).Split(new[]{',','，',';'},StringSplitOptions.RemoveEmptyEntries).Select(t=>t.Trim()).Distinct(StringComparer.OrdinalIgnoreCase));
+   });
+   if(saved)Find<ListBox>("Gallery").Focus();
+   return saved;
+  }
   void Trash(){
    if(canvasProjectsMode)return;
    if(busy||selection.Count==0||!PrepareLibraryChange())return;
@@ -269,7 +329,12 @@ namespace Mori {
    }catch(Exception error){if(started)Refresh(true);MessageBox.Show(Window,error.Message,"永久删除未完成",MessageBoxButton.OK,MessageBoxImage.Warning);}
    finally{busy=false;Window.IsEnabled=true;if(started)BuildRows();}
   }
-  void Star(){if(canvasProjectsMode||busy||view=="trash"||!PrepareLibraryChange())return;var items=Selected();bool value=!items.All(a=>a.Favorite);Edit(value?"添加星标":"取消星标",delegate{foreach(var a in items){a.Favorite=value;library.Update(a);}});Refresh(true);}
+  void Star(){
+   if(canvasProjectsMode||busy||view=="trash"||!PrepareLibraryChange())return;
+   var items=Selected();if(items.Count==0)return;
+   bool value=!items.All(a=>a.Favorite);
+   CommitMetadata(value?"添加星标":"取消星标",items,(source,edit)=>edit.Favorite=value);
+  }
   async void SearchByImage(bool color){
    var a=Selected().FirstOrDefault();if(canvasProjectsMode||a==null||busy)return;
    if(!ImageSimilarityIndex.CanCompare(a)){Status("此格式暂不支持图像相似度索引，只能比较图片。");return;}
@@ -303,7 +368,7 @@ namespace Mori {
    var items=Selected();if(!HasUnsavedMetadata())return true;
    var choice=PendingInformationChoice!=null?PendingInformationChoice():MessageBox.Show(Window,"右侧有尚未保存的信息。要先保存再继续吗？","保存信息",MessageBoxButton.YesNoCancel);
    if(choice==MessageBoxResult.Cancel)return false;
-   if(choice==MessageBoxResult.Yes){if(items.Count==1&&string.IsNullOrWhiteSpace(T("Name").Text)){Status("请先填写名称再保存。");return false;}SaveMetadata();}
+   if(choice==MessageBoxResult.Yes){if(items.Count==1&&string.IsNullOrWhiteSpace(T("Name").Text)){Status("请先填写名称再保存。");return false;}return SaveMetadata();}
    else UpdateInspector(); // Discard only after an explicit choice, never during passive refresh.
    return true;
   }
