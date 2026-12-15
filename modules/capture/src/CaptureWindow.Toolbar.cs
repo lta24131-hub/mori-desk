@@ -172,7 +172,7 @@ namespace QingJie {
             captureMoreMenu=Ui.Menu(button);
             captureMoreMenu.Placement=System.Windows.Controls.Primitives.PlacementMode.Bottom;button.ContextMenu=captureMoreMenu;
             if(captureFeatures.Scrolling)CaptureMenuAction("Scroll","滚动截屏","scroll",BeginScrollingCapture);
-            if(captureFeatures.Ocr)CaptureMenuAction("Ocr","提取文字","ocr",()=>ReadText(false));
+            if(captureFeatures.Ocr)CaptureMenuAction("Ocr","提取文字","ocr",()=>ReadText(false),"Ctrl+E");
             if(captureFeatures.Collect&&MoriDesk.DeskRuntime.CollectImage!=null)
                 CaptureMenuAction("Collect","收藏到素材库","library",CollectToLibrary,"Ctrl+D");
             if(captureFeatures.Translation){
@@ -185,6 +185,18 @@ namespace QingJie {
                     languages.Items.Add(choice);
                 }
                 captureMoreMenu.Items.Add(languages);
+                var services=new MenuItem {Name="CaptureProvider",Header="本次翻译服务"};
+                foreach(string id in new[]{"offline","tencent","google"}){
+                    string key=id;
+                    var item=new MenuItem{Header=ProviderTitle(key)+(key=="offline"?" · 中英双向":" · 在线"),IsCheckable=true};
+                    services.SubmenuOpened+=(s,e)=>{
+                        item.IsChecked=key==SelectedProvider;
+                        item.IsEnabled=key!="offline"||OfflinePacks.Installed!=null;
+                    };
+                    item.Click+=(s,e)=>UseCaptureProvider(key);
+                    services.Items.Add(item);
+                }
+                captureMoreMenu.Items.Add(services);
             }
             if(captureMoreMenu.Items.Count>0)captureMoreMenu.Items.Add(new Separator());
             captureRedoItem=CaptureMenuAction("Redo","重做","undo",Redo,"Ctrl+Y");
@@ -341,7 +353,10 @@ namespace QingJie {
             toolbarCard.MaxWidth=propertiesCard.MaxWidth=maxWidth;toolbarCard.MaxHeight=propertiesCard.MaxHeight=double.PositiveInfinity;
             toolbarCard.Measure(new Size(maxWidth,double.PositiveInfinity));
             if(hasProperties)propertiesCard.Measure(new Size(maxWidth,double.PositiveInfinity));
-            translationStatus.MaxWidth=Math.Min(420,maxWidth);translationStatus.MaxHeight=double.PositiveInfinity;
+            // Keep enough room for inline actions. WPF can otherwise measure
+            // trailing spaces in a hyperlink shorter than its arranged width.
+            translationStatus.MaxWidth=Math.Min(480,maxWidth);translationStatus.MaxHeight=double.PositiveInfinity;
+            translationStatus.MinWidth=Math.Min(360,maxWidth);
             if(hasStatus)translationStatus.Measure(new Size(maxWidth,maxHeight));
             Size propertySize=hasProperties?propertiesCard.DesiredSize:new Size(),statusSize=hasStatus?translationStatus.DesiredSize:new Size();
             var placement=CaptureToolbarLayout.Place(new Size(viewportWidth,viewportHeight),surface.Selection,toolbarCard.DesiredSize,propertySize,statusSize);

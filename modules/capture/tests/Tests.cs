@@ -312,6 +312,7 @@ class Tests {
         if(args.Length==1&&(args[0]=="--screenshot-translation-only"||args[0]=="--translation-sweep-only")){
             SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
             PreparedAlphaPixels();
+            Finish(CaptureTranslationJobTests.Run(Check));
             Finish(CaptureTranslationInteractionTests.Run(Check));
             Finish(ScreenshotTranslationExperienceTests.Run(Check));
             VerifiedLineOcrTests.Run(Check);DesktopLineEvidenceTests.Run(Check);Console.WriteLine(count+" screenshot translation checks passed.");return 0;
@@ -320,6 +321,9 @@ class Tests {
         StructuredOcrTests.Run(Check);
         KoreanOcrTests.Run(Check);
         CaptureTests.Run(Check);
+        CaptureGestureTransactionTests.Run(Check);
+        CaptureDestinationTests.Run(Check);
+        ScreenshotOcrPipelineTests.Run(Check);
         CaptureDrawingExperienceTests.Run(Check);CaptureRenderingPerformanceTests.Run(Check);CaptureHistoryMemoryTests.Run(Check);CaptureInputUsabilityTests.Run(Check);CaptureDirectResizeTests.Run(Check);
         ScrollCaptureStitcherTests.Run(Check);ScrollCaptureSessionTests.Run(Check);ScrollCapturePreviewTests.Run(Check);ExternalScrollCaptureTests.Run(Check);
         if(args.Length==1&&args[0]=="--snap-only"){Console.WriteLine(count+" capture selection tests passed.");return 0;}

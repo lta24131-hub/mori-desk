@@ -168,38 +168,80 @@ namespace QingJie {
             OcrService.IndexText(result);return result;
         }
 
-        // Compare visible rows of ink with the primary reader's spatial coverage.
-        // Sparse, unreliable transcripts are common when the primary alphabet lacks
-        // the source script. Uniform images and well-accounted-for strokes stop here.
+        // A model can give distant labels on one baseline the same line ID.
+        // Split those spans for scoring only. Preserve the original word order
+        // and coordinates for the transcript, including right-to-left text.
+        static IEnumerable<Row> ReviewSpans(OcrPage page){
+            foreach(var line in page.Words.GroupBy(w=>w.Line)){
+                var words=new List<WordBox>();
+                Rect box=Rect.Empty;
+                foreach(var word in line.OrderBy(w=>w.Box.Left)){
+                    if(!box.IsEmpty&&word.Box.Left-box.Right>Math.Max(10,Math.Max(box.Height,word.Box.Height)*1.25)){
+                        yield return new Row(words);
+                        words.Clear();box=Rect.Empty;
+                    }
+                    words.Add(word);box.Union(word.Box);
+                }
+                if(words.Count!=0)yield return new Row(words);
+            }
+        }
+        // The relevant evidence is an unread run of strokes, not the bounding
+        // box of a whole scanline. A selection handle or icon at either side
+        // of a fully read label must not turn the intervening whitespace into
+        // a reason to run a second model on the entire screenshot.
         internal static bool NeedsSecondReading(BitmapSource source,OcrPage page,CancellationToken cancel){
+            cancel.ThrowIfCancellationRequested();
             if(source.PixelWidth<12||source.PixelHeight<6)return false;
-            var rows=Rows(page);
+            var rows=ReviewSpans(page).Where(r=>r.Reliable).OrderBy(r=>r.Box.Left).ToList();
             var image=source.Format==PixelFormats.Bgra32?source:new FormatConvertedBitmap(source,PixelFormats.Bgra32,null,0);
             int width=image.PixelWidth,height=image.PixelHeight;
             int dx=Math.Max(1,(width+1535)/1536),dy=Math.Max(1,(height+767)/768);
             var pixels=new byte[checked(width*4)];
-            int top=-1,left=width,right=-1,activeRows=0;
+            int columns=(width-1)/dx+1;
+            var edges=new int[columns];
+            var occupied=new bool[columns];
+            int top=-1,activeRows=0;
             for(int y=0;y<height+dy;y+=dy){
                 cancel.ThrowIfCancellationRequested();
-                int edges=0,first=width,last=-1;
+                int count=0;
                 if(y<height){
                     image.CopyPixels(new Int32Rect(0,y,width,1),pixels,pixels.Length,0);
                     int prior=Luma(pixels,0);
                     for(int x=dx;x<width;x+=dx){
                         int value=Luma(pixels,x*4);
-                        if(Math.Abs(value-prior)>=30){edges++;first=Math.Min(first,x-dx);last=x;}
+                        if(Math.Abs(value-prior)>=30)edges[count++]=x/dx;
                         prior=value;
                     }
                 }
-                if(edges>=6){
+                if(count>=6){
                     if(top<0)top=y;
-                    left=Math.Min(left,first);right=Math.Max(right,last);activeRows++;
+                    for(int i=0;i<count;i++)occupied[edges[i]]=true;
+                    activeRows++;
                 }else if(top>=0){
                     int h=y-top;
-                    if(activeRows>=2&&h>=4&&h<=96&&right-left>=Math.Max(14,h*1.7)
-                        &&!Covered(rows,left,right,top,y))return true;
-                    top=-1;left=width;right=-1;activeRows=0;
+                    if(activeRows>=2&&h>=4&&h<=96&&HasUnreadRun(occupied,dx,rows,top,y))return true;
+                    Array.Clear(occupied,0,occupied.Length);
+                    top=-1;activeRows=0;
                 }
+            }
+            return false;
+        }
+        static bool HasUnreadRun(bool[] occupied,int dx,List<Row> rows,int top,int bottom){
+            int h=bottom-top,first=-1,last=-1,count=0;
+            // Normal word spacing stays inside a run. Treat larger gutters
+            // independently, even when both columns share a baseline.
+            double gutter=Math.Max(10,Math.Max(2*dx,h*1.25));
+            for(int i=1;i<=occupied.Length;i++){
+                bool end=i==occupied.Length;
+                if(!end&&!occupied[i])continue;
+                if(first>=0&&(end||(i-last)*dx>gutter)){
+                    int left=(first-1)*dx,right=last*dx;
+                    if(count>=6&&right-left>=Math.Max(14,h*1.7)&&!Covered(rows,left,right,top,bottom))return true;
+                    first=-1;count=0;
+                }
+                if(end)break;
+                if(first<0)first=i;
+                last=i;count++;
             }
             return false;
         }
@@ -208,10 +250,13 @@ namespace QingJie {
             return 255-(255-value)*p[i+3]/255;
         }
         static bool Covered(List<Row> rows,int left,int right,int top,int bottom){
-            double width=right-left,height=bottom-top,coverage=0;
+            double width=right-left,height=bottom-top,coverage=0,through=left;
             foreach(var row in rows){
-                if(!row.Reliable||Math.Min(row.Box.Bottom,bottom)-Math.Max(row.Box.Top,top)<height*.45)continue;
-                coverage+=Math.Max(0,Math.Min(row.Box.Right,right)-Math.Max(row.Box.Left,left));
+                if(row.Box.Left>=right||through>=right)break;
+                if(row.Box.Right<=through||Math.Min(row.Box.Bottom,bottom)-Math.Max(row.Box.Top,top)<height*.45)continue;
+                // Count a stroke once when overlapping OCR boxes describe it.
+                coverage+=Math.Min(row.Box.Right,right)-Math.Max(row.Box.Left,through);
+                through=row.Box.Right;
                 if(coverage>=width*.65)return true;
             }
             return false;

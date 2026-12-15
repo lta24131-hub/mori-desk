@@ -9,62 +9,67 @@ namespace QingJie {
         // Disabling buttons is presentation only: queued/routed input and direct
         // command callbacks must observe the same ownership boundary.
         internal bool CanEditCapture {get{return !closed&&!collecting&&!captureOverlaySuspended&&!scrollingPreparationUi&&scrollingCapture==null;}}
-        // Keep the actual event route and synthetic regression tests on the
-        // same dispatcher. Never infer modifiers from the physical keyboard
-        // after an event has already been interpreted.
+
+        // Ownership takes precedence over shortcuts. TextBox gets native IME,
+        // selection and clipboard keys. Only Escape escapes every input mode.
         internal bool HandleCaptureKey(Key key,ModifierKeys modifiers){
             if(closed||!AppState.CanEnterCapture(this))return false;
-            // Escape is always the one-press emergency exit, even during text
-            // editing, pointer gestures, translation or a submitted collection.
-            // Closing (not committing) discards unfinished annotations and ends
-            // only the monitor session containing this window. A collection
-            // already handed to the library may finish, but its closed-window
-            // continuation cannot reopen this overlay or affect a newer capture.
             if(key==Key.Escape){Close();return true;}
             if(!CanEditCapture)return true;
-            if(textEditor!=null){
-                if(key==Key.Enter&&modifiers==ModifierKeys.Control){CommitText();return true;}
-                // Save/collect are explicit screenshot commands even while a
-                // caption is being typed. Their normal output transaction will
-                // commit that caption first and retain it if output fails.
-                // Never intercept the editor's copy/cut/paste/select/undo keys.
-                if(modifiers==ModifierKeys.Control&&!surface.Selection.IsEmpty){
-                    if(key==Key.S){Save();return true;}
-                    if(key==Key.D&&captureFeatures.Collect&&MoriDesk.DeskRuntime.CollectImage!=null){CollectToLibrary();return true;}
-                }
-                // Typing, selection, clipboard and undo belong to the editor.
+            if(textEditor!=null)return HandleEditorKey(key,modifiers);
+            if(dragging)return true;
+            if(key==Key.LeftCtrl||key==Key.RightCtrl){
+                UpdateSnap(Mouse.GetPosition(surface));
                 return false;
             }
-            if(dragging)return true;
-            if(!surface.Selection.IsEmpty&&((key==Key.F10&&modifiers==ModifierKeys.Shift)||(key==Key.Apps&&modifiers==ModifierKeys.None))){
-                return TryOpenCaptureMoreMenu();
+
+            bool control=modifiers==ModifierKeys.Control;
+            bool shift=modifiers==ModifierKeys.Shift;
+            bool plain=modifiers==ModifierKeys.None;
+            if(control&&key==Key.A)return SelectCurrentScreen();
+            if(control&&key==Key.Z){Undo();return true;}
+            if(control&&key==Key.Y||key==Key.Z&&modifiers==(ModifierKeys.Control|ModifierKeys.Shift)){
+                Redo();return true;
             }
-            if(key==Key.LeftCtrl||key==Key.RightCtrl){UpdateSnap(Mouse.GetPosition(surface));return false;}
-            if(key==Key.Tab&&captureFeatures.SmartSelection&&(modifiers==ModifierKeys.None||modifiers==ModifierKeys.Shift)&&surface.Selection.IsEmpty&&tool=="select"&&snapTargets!=null){
-                CycleSnap(Mouse.GetPosition(surface),modifiers==ModifierKeys.Shift?-1:1);return true;
+
+            if(surface.Selection.IsEmpty){
+                if(key!=Key.Tab||(!plain&&!shift)||!captureFeatures.SmartSelection||tool!="select"||snapTargets==null)
+                    return false;
+                CycleSnap(Mouse.GetPosition(surface),shift?-1:1);
+                return true;
             }
-            if(modifiers==ModifierKeys.Control||modifiers==(ModifierKeys.Control|ModifierKeys.Shift)){
-                if(key==Key.Z){if((modifiers&ModifierKeys.Shift)!=0)Redo();else Undo();return true;}
-                if(key==Key.Y&&modifiers==ModifierKeys.Control){Redo();return true;}
-            }
-            if(key==Key.Delete&&modifiers==ModifierKeys.None&&SelectedAnnotation!=null){DeleteSelectedAnnotation();return true;}
-            if(SelectedAnnotation!=null&&(modifiers==ModifierKeys.None||modifiers==ModifierKeys.Shift)&&NudgeSelection(key,modifiers==ModifierKeys.Shift))return true;
-            if(AdjustCropWithKeyboard(key,modifiers))return true;
-            if(modifiers==ModifierKeys.None){
-                string choice=CaptureToolKey(key);
-                if(choice!=null&&!surface.Selection.IsEmpty&&captureFeatures.AllowsTool(choice)){SetTool(choice);return true;}
-            }
-            // Do not open a modal error or run an export while still choosing
-            // the crop. This also prevents accidental whole-screen exports.
-            if(surface.Selection.IsEmpty)return false;
-            if(key==Key.Enter&&modifiers==ModifierKeys.None){Copy();return true;}
-            if(modifiers==ModifierKeys.Control){
-                if(key==Key.S){Save();return true;}
-                if(key==Key.C){Copy();return true;}
-                if(key==Key.D&&captureFeatures.Collect&&MoriDesk.DeskRuntime.CollectImage!=null){CollectToLibrary();return true;}
-            }
-            return false;
+            if((shift&&key==Key.F10)||(plain&&key==Key.Apps))return TryOpenCaptureMoreMenu();
+            if(SelectedAnnotation!=null){
+                if(plain&&key==Key.Delete){DeleteSelectedAnnotation();return true;}
+                if((plain||shift)&&NudgeSelection(key,shift))return true;
+            }else if(AdjustCropWithKeyboard(key,modifiers))return true;
+            if(control)return HandleOutputKey(key);
+            if(!plain)return false;
+            if(key==Key.Enter){Copy();return true;}
+            string choice=CaptureToolKey(key);
+            if(choice==null||!captureFeatures.AllowsTool(choice))return false;
+            SetTool(choice);
+            return true;
         }
+
+        bool HandleEditorKey(Key key,ModifierKeys modifiers){
+            if(modifiers!=ModifierKeys.Control)return false;
+            if(key==Key.Enter){CommitText();return true;}
+            if(surface.Selection.IsEmpty||key==Key.C)return false;
+            return HandleOutputKey(key);
+        }
+
+        bool HandleOutputKey(Key key){
+            switch(key){
+                case Key.S:Save();return true;
+                case Key.C:Copy();return true;
+                case Key.D:
+                    if(!captureFeatures.Collect||MoriDesk.DeskRuntime.CollectImage==null)return false;
+                    CollectToLibrary();return true;
+                default:return false;
+            }
+        }
+
         static string CaptureToolKey(Key key){
             switch(key){
                 case Key.V:return "select";

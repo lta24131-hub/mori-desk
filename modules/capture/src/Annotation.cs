@@ -88,24 +88,37 @@ namespace QingJie {
             if(displayed.IsEmpty) d.DrawRectangle(mask,null,new Rect(0,0,ActualWidth,ActualHeight));
             else {
                 var s=displayed;
+                var accent=Ui.Tone("Accent");
                 d.DrawRectangle(mask,null,new Rect(0,0,ActualWidth,Math.Max(0,s.Top)));
                 d.DrawRectangle(mask,null,new Rect(0,s.Bottom,ActualWidth,Math.Max(0,ActualHeight-s.Bottom)));
                 d.DrawRectangle(mask,null,new Rect(0,s.Top,Math.Max(0,s.Left),s.Height));
                 d.DrawRectangle(mask,null,new Rect(s.Right,s.Top,Math.Max(0,ActualWidth-s.Right),s.Height));
                 d.PushClip(new RectangleGeometry(s));if(ShowTranslation&&TranslationImage!=null)d.DrawImage(TranslationImage,TranslationBounds);foreach(var a in Marks)if(a!=EditingText)a.Draw(d);if(Draft!=null)Draft.Draw(d);d.Pop();
-                if(SelectedText!=null&&Marks.Contains(SelectedText)&&SelectedText!=EditingText){var box=TextFrame(SelectedText);d.DrawRectangle(null,new Pen(Ui.Green,1),box);foreach(var p in Handles(box))d.DrawRectangle(Brushes.White,new Pen(Ui.Green,1),new Rect(p.X-3,p.Y-3,6,6));}
+                if(SelectedText!=null&&Marks.Contains(SelectedText)&&SelectedText!=EditingText){var box=TextFrame(SelectedText);d.DrawRectangle(null,new Pen(accent,1),box);foreach(var p in Handles(box))d.DrawRectangle(Brushes.White,new Pen(accent,1),new Rect(p.X-3,p.Y-3,6,6));}
                 if(SelectedAnnotation!=null&&Marks.Contains(SelectedAnnotation)){
-                    var mark=SelectedAnnotation;var accent=Ui.Tone("Accent");
+                    var mark=SelectedAnnotation;
                     // Lines use their actual endpoints, never a misleading box.
                     if(!CaptureAnnotationGeometry.Linear(mark))d.DrawRectangle(null,new Pen(accent,1),mark.Bounds);
                     foreach(var p in CaptureAnnotationGeometry.Handles(mark))d.DrawEllipse(Brushes.White,new Pen(accent,1.2),p,3.5,3.5);
                 }
-                d.DrawRectangle(null,new Pen(Ui.Green,1.3),s);
-                if(ShowHandles&&!Selection.IsEmpty)foreach(var p in Handles())d.DrawRectangle(Brushes.White,new Pen(Ui.Green,1),new Rect(p.X-3,p.Y-3,6,6));
-                string size=string.Format("{0} × {1}",Math.Round(s.Width*ScaleX),Math.Round(s.Height*ScaleY));
-                var ft=new FormattedText(size,CultureInfo.InvariantCulture,FlowDirection.LeftToRight,new Typeface("Segoe UI"),12,Brushes.White);
-                double sy=s.Top>25?s.Top-24:s.Top+8;d.DrawRoundedRectangle(Ui.Brush("#B5202727"),null,new Rect(s.Left,sy,ft.Width+16,21),3,3);d.DrawText(ft,new Point(s.Left+8,sy+2));
-                if(Selection.IsEmpty){var hint=new FormattedText("单击选中 · 拖动框选 · 滚轮 / Tab 换边框 · Ctrl 自由选",CultureInfo.CurrentUICulture,FlowDirection.LeftToRight,new Typeface("Microsoft YaHei UI"),12,Brushes.White);double x=Geometry.Clamp(s.Left,8,Math.Max(8,ActualWidth-hint.Width-24)),y=Geometry.Clamp(s.Bottom+8,8,Math.Max(8,ActualHeight-30));d.DrawRoundedRectangle(Ui.Brush("#DB202727"),null,new Rect(x,y,hint.Width+16,24),4,4);d.DrawText(hint,new Point(x+8,y+3));}
+                d.DrawRectangle(null,new Pen(accent,1.3),s);
+                if(ShowHandles&&!Selection.IsEmpty)foreach(var p in Handles())d.DrawRectangle(Brushes.White,new Pen(accent,1),new Rect(p.X-3,p.Y-3,6,6));
+                var pixels=Geometry.PixelCrop(s,ScaleX,ScaleY,Image.PixelWidth,Image.PixelHeight);
+                string size=string.Format("{0} × {1}",pixels.Width,pixels.Height);
+                var dpi=VisualTreeHelper.GetDpi(this).PixelsPerDip;
+                var ft=new FormattedText(size,CultureInfo.InvariantCulture,FlowDirection.LeftToRight,new Typeface("Segoe UI"),12,Brushes.White,dpi);
+                double sx=Geometry.Clamp(s.Left,0,Math.Max(0,ActualWidth-ft.Width-18));
+                double sy=s.Top>29?s.Top-28:Math.Max(0,Math.Min(ActualHeight-24,s.Top+8));
+                d.DrawRoundedRectangle(Ui.Brush("#EC242232"),null,new Rect(sx,sy,ft.Width+18,23),6,6);
+                d.DrawText(ft,new Point(sx+9,sy+3));
+                if(Selection.IsEmpty){
+                    string action=ActualWidth>=430?"单击选中 · 拖动框选 · 滚轮 / Tab 切换 · Ctrl 自由选 · Ctrl+A 全屏":"拖动框选 · Ctrl+A 全屏";
+                    var hint=new FormattedText(action,CultureInfo.CurrentUICulture,FlowDirection.LeftToRight,new Typeface("Microsoft YaHei UI"),12,Brushes.White,dpi);
+                    double x=Geometry.Clamp(s.Left,8,Math.Max(8,ActualWidth-hint.Width-28));
+                    double y=Geometry.Clamp(s.Bottom+8,8,Math.Max(8,ActualHeight-34));
+                    d.DrawRoundedRectangle(Ui.Brush("#EC242232"),null,new Rect(x,y,hint.Width+20,26),6,6);
+                    d.DrawText(hint,new Point(x+10,y+4));
+                }
             }
             // Drawing-only cursor preview: never included in Export().
             if(BrushPoint.HasValue){var p=BrushPoint.Value;double radius=Math.Max(.5,BrushDiameter/2);d.DrawEllipse(null,new Pen(Brushes.White,2.5),p,radius,radius);d.DrawEllipse(null,new Pen(Ui.Ink,1),p,radius,radius);

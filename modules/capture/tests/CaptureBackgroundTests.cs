@@ -29,6 +29,7 @@ internal static class CaptureBackgroundTests {
         "ExternalScrollCaptureTests", "CaptureFeatureSettingsTests", "CaptureFeatureRuntimeTests", "CaptureFeatureBoundaryTests",
         "ScrollCaptureWarmLeaseTests", "ScrollCapturePreviewTests", "ScrollCaptureSessionTests", "ScrollCaptureStitcherTests",
         "CapturePinPlacementTests", "MoriDesk.PinRuntimeTests", "CaptureStartupConstructorBenchmark", "CaptureStartupLatencyTests", "CaptureTextZoomTests", "OcrResultContractTests",
+        "CaptureGestureTransactionTests", "CaptureDestinationTests", "ScreenshotOcrPipelineTests",
 #endif
     };
     static int checks;

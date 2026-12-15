@@ -25,7 +25,7 @@ namespace QingJie {
         public int UnplacedCount;
     }
     public static class ImageTranslation {
-        public const string LayoutPolicy="readable-overlays-v10-korean-paragraphs";
+        public const string LayoutPolicy="readable-overlays-v11-visual-blocks";
         // One full-size render at a time bounds scratch bitmap memory across
         // capture, recognition and pins. Waiting requests remain cancellable.
         static readonly SemaphoreSlim renderSlot=new SemaphoreSlim(1,1);
@@ -57,9 +57,54 @@ namespace QingJie {
             if(neighbours.Count==0)return true;
             return neighbours.All(w=>Math.Max(w.Box.Left-word.Box.Right,word.Box.Left-w.Box.Right)>Math.Max(12,Math.Min(word.Box.Height,w.Box.Height)));
         }
+        // Font changes and paragraph spacing are complementary signals.
+        // Measuring both in units of the smaller line keeps this independent
+        // of display scaling. Ascenders alone can change OCR height by almost
+        // a factor of two when two lines are tightly set or overlap.
+        static bool StartsNewBlock(Rect prior,Rect next){
+            double smaller=Math.Min(prior.Height,next.Height);
+            double larger=Math.Max(prior.Height,next.Height);
+            double gap=next.Top-prior.Bottom;
+            return (gap>=smaller*.42&&larger>=smaller*1.20)
+                || (gap>=smaller*.20&&larger>=smaller*1.50);
+        }
+        static TranslationRegion CopyRegion(TranslationRegion region){
+            return new TranslationRegion{
+                Text=region.Text,Box=region.Box,Lines=region.Lines,
+                SourceLines=region.SourceLines.Select(l=>new TranslationSourceLine{Text=l.Text,Box=l.Box}).ToList()
+            };
+        }
+        static List<TranslationRegion> StructuredRegions(IList<TranslationRegion> source){
+            var result=new List<TranslationRegion>();
+            foreach(var region in source){
+                var copy=CopyRegion(region);
+                var lines=copy.SourceLines;
+                // A manual edit can change text without moving the original
+                // ink. Never reconstruct such a paragraph from its old lines.
+                if(lines.Count<2||copy.Lines!=lines.Count||lines.Any(l=>!Valid(l.Box)||string.IsNullOrWhiteSpace(l.Text))
+                    ||copy.Text!=string.Join("\n",lines.Select(l=>l.Text))){
+                    result.Add(copy);continue;
+                }
+                int start=0;
+                for(int i=1;i<=lines.Count;i++){
+                    if(i<lines.Count&&!StartsNewBlock(lines[i-1].Box,lines[i].Box))continue;
+                    // Leave an intact engine paragraph's original outer box
+                    // alone. Recompute the bounds only for a genuine split.
+                    if(i==lines.Count&&start==0){result.Add(copy);break;}
+                    var block=lines.GetRange(start,i-start);
+                    Rect box=Rect.Empty;
+                    foreach(var line in block)box.Union(line.Box);
+                    result.Add(new TranslationRegion{
+                        Text=string.Join("\n",block.Select(l=>l.Text)),Box=box,Lines=block.Count,SourceLines=block
+                    });
+                    start=i;
+                }
+            }
+            return result;
+        }
         public static List<TranslationRegion> Regions(OcrPage page){
             if(page==null)throw new ArgumentNullException("page");
-            if(page.TranslationRegions.Count>0)return page.TranslationRegions.Select(r=>new TranslationRegion{Text=r.Text,Box=r.Box,Lines=r.Lines,SourceLines=r.SourceLines.Select(l=>new TranslationSourceLine{Text=l.Text,Box=l.Box}).ToList()}).ToList();
+            if(page.TranslationRegions.Count>0)return StructuredRegions(page.TranslationRegions);
             var lines=new List<TranslationRegion>();
             foreach(var group in page.Words.GroupBy(w=>w.Line)){
                 var sourceWords=group.Where(w=>Valid(w.Box)&&!string.IsNullOrWhiteSpace(w.Text)).ToList();
@@ -91,7 +136,7 @@ namespace QingJie {
                     double smaller=Math.Min(height,line.Box.Height),larger=Math.Max(height,line.Box.Height);
                     if(gap< -smaller*.35||line.Box.Top-last.Box.Top<height*.45||
                         Math.Abs(last.Box.Left-line.Box.Left)>=smaller*.7||larger>=smaller*1.9||
-                        RegionLanguage(last.Text)!=language)continue;
+                        StartsNewBlock(last.Box,line.Box)||RegionLanguage(last.Text)!=language)continue;
                     double distance=Math.Abs(gap)+Math.Abs(last.Box.Left-line.Box.Left);
                     if(distance<nearest){nearest=distance;previous=candidate;}
                 }
@@ -338,7 +383,7 @@ namespace QingJie {
             // Snapshot on the caller's thread. Editing OCR or closing a viewer
             // while queued must not mutate a render already in progress.
             var frozen=original.IsFrozen?original:(BitmapSource)original.GetCurrentValueAsFrozen();
-            var snapshot=regions.Select(r=>r==null?null:new TranslationRegion{Text=r.Text,Box=r.Box,Lines=r.Lines,SourceLines=r.SourceLines.Select(l=>new TranslationSourceLine{Text=l.Text,Box=l.Box}).ToList()}).ToArray();
+            var snapshot=regions.Select(r=>r==null?null:CopyRegion(r)).ToArray();
             var values=translations.ToArray();
             await renderSlot.WaitAsync(cancel).ConfigureAwait(false);
             try{return await Task.Run(()=>RenderCore(frozen,snapshot,values,cancel),cancel).ConfigureAwait(false);}

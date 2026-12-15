@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -22,6 +22,61 @@ namespace QingJie {
             await AppState.Pins.NewAtAsync(image,bounds,cancel);return true;
         }
     }
+    // A cancelled picker keeps its source. A committed write still counts if
+    // its original window was closed while the destination was finishing.
+    internal sealed class CaptureDelivery {
+        internal readonly bool Completed;
+        internal readonly string Error;
+        CaptureDelivery(bool completed,string error=null){Completed=completed;Error=error;}
+        internal static bool Allows(string action,CaptureFeatures features){
+            switch(action){
+                case "copy":case "save":return true;
+                case "pin":return features.Pin;
+                case "collect":return features.Collect;
+                default:return false;
+            }
+        }
+        internal static string Pending(string action){
+            switch(action){
+                case "copy":return "正在复制图片…";
+                case "save":return "请选择保存位置…";
+                case "pin":return "正在贴到屏幕…";
+                case "collect":return "正在收藏到素材库…";
+                default:throw new ArgumentException("未知的截图操作。");
+            }
+        }
+        internal static Func<BitmapSource,CancellationToken,Task<bool>> Destination(
+            string action,Window owner,ICaptureOutputActions outputs,
+            Func<BitmapSource,CancellationToken,Task<bool>> pin){
+            switch(action){
+                case "copy":return outputs.Copy;
+                case "save":return (image,token)=>outputs.Save(image,owner,token);
+                case "pin":return pin;
+                case "collect":
+                    var collect=MoriDesk.DeskRuntime.CollectImage;
+                    if(collect==null)return null;
+                    return (image,token)=>collect(image);
+                default:throw new ArgumentException("未知的截图操作。");
+            }
+        }
+        internal static async Task<CaptureDelivery> SendAsync(BitmapSource image,
+            Func<BitmapSource,CancellationToken,Task<bool>> submit,CancellationToken token){
+            try{
+                token.ThrowIfCancellationRequested();
+                if(image==null)throw new InvalidOperationException("图片尚未准备好。");
+                if(submit==null)throw new InvalidOperationException("目标暂不可用，请更换保存方式。");
+                return new CaptureDelivery(await submit(image,token));
+            }catch(OperationCanceledException){return new CaptureDelivery(false);}
+            catch(Exception error){return new CaptureDelivery(false,string.IsNullOrWhiteSpace(error.Message)?"请稍后重试。":error.Message);}
+        }
+        internal string Retained(string item){
+            return Error==null?item+"已保留，可重试或选择其他保存方式。":item+"已保留。"+Error;
+        }
+        internal ExternalScrollExportReply Reply(){
+            if(Completed)return ExternalScrollExportReply.Success();
+            return Error==null?ExternalScrollExportReply.Cancelled():ExternalScrollExportReply.Failure(Error);
+        }
+    }
     public sealed partial class CaptureWindow {
         internal ICaptureOutputActions OutputActions=new CaptureOutputActions();
         internal Action<TextWindow> PresentTextViewer;
@@ -30,49 +85,68 @@ namespace QingJie {
         TextWindow captureTextViewer;
 
         internal async Task<bool> RunCaptureOutputAsync(string pending,Func<BitmapSource,CancellationToken,Task<bool>> submit){
-            if(!CanEditCapture||submit==null)return false;
+            if(!CanEditCapture||!HasCaptureRegion||dragging||submit==null)return false;
+            bool surfaceEnabled=surface.IsEnabled,toolbarEnabled=toolbar.IsEnabled,propertiesEnabled=properties.IsEnabled;
+            bool paused=false;
             collecting=true;
             try{
-                CommitText();if(!ValidateCaptureTextBounds())return false;
+                CommitText();
+                if(!ValidateCaptureTextBounds())return false;
+                // Freeze the visible crop before yielding to a pending translation.
                 var image=surface.Export();
-                surface.IsEnabled=false;toolbar.IsEnabled=false;properties.IsEnabled=false;
+                PauseForDelivery();paused=true;
+                surface.IsEnabled=toolbar.IsEnabled=properties.IsEnabled=false;
                 TranslationStatus(pending);
-                bool saved=await submit(image,outputLifetime.Token);
-                // A request already committed may complete after Escape. Its
-                // result belongs only to this window, never a newer capture.
-                if(closed)return saved;
-                if(saved){Close();return true;}
-                TranslationStatus("尚未完成，截图已保留；可以继续编辑、重试或选择其他保存方式。");return false;
-            }catch(OperationCanceledException){if(!closed)TranslationStatus("操作已取消，截图已保留。");return false;}
-            catch(Exception error){if(!closed)TranslationStatus("未完成，截图已保留："+error.Message);return false;}
-            finally{collecting=false;if(!closed){
-                surface.IsEnabled=true;toolbar.IsEnabled=true;properties.IsEnabled=true;
-                UpdateCapturePropertyPresentation();RefreshCaptureToolbarHistory();
-            }}
+                var delivery=await CaptureDelivery.SendAsync(image,submit,outputLifetime.Token);
+                if(!closed){
+                    if(delivery.Completed)Close();
+                    else TranslationStatus(delivery.Retained("截图"));
+                }
+                return delivery.Completed;
+            }catch(Exception error){
+                if(!closed)TranslationStatus("截图已保留。"+error.Message);
+                return false;
+            }finally{
+                collecting=false;
+                if(!closed){
+                    surface.IsEnabled=surfaceEnabled;toolbar.IsEnabled=toolbarEnabled;properties.IsEnabled=propertiesEnabled;
+                    UpdateCapturePropertyPresentation();RefreshCaptureToolbarHistory();
+                    if(paused)RestoreAfterDelivery();
+                }
+            }
         }
-        internal Task<bool> CopyCaptureAsync(){return RunCaptureOutputAsync("正在复制图片…",(image,cancel)=>OutputActions.Copy(image,cancel));}
-        internal Task<bool> SaveCaptureAsync(){return RunCaptureOutputAsync("选择保存位置；取消后仍可继续编辑。",async(image,cancel)=>{
-            Topmost=false;
-            try{return await OutputActions.Save(image,this,cancel);}
-            finally{if(!closed)Topmost=true;}
-        });}
-        internal Task<bool> PinCaptureAsync(){if(!captureFeatures.Pin)return Task.FromResult(false);return RunCaptureOutputAsync("正在贴到屏幕…",(image,cancel)=>{
+        Task<bool> PinSelectionAsync(BitmapSource image,CancellationToken cancel){
             var crop=Geometry.PixelCrop(surface.Selection,surface.ScaleX,surface.ScaleY,shot.Image.PixelWidth,shot.Image.PixelHeight);
-            var bounds=new Int32Rect(shot.Bounds.X+crop.X,shot.Bounds.Y+crop.Y,crop.Width,crop.Height);
-            return OutputActions.Pin(image,bounds,cancel);
-        });}
-        internal Task<bool> CollectToLibraryAsync(){
-            if(!captureFeatures.Collect)return Task.FromResult(false);
-            var collect=MoriDesk.DeskRuntime.CollectImage;
-            return RunCaptureOutputAsync("正在收藏到素材库…",collect==null?null:(Func<BitmapSource,CancellationToken,Task<bool>>)((image,cancel)=>collect(image)));
+            return OutputActions.Pin(image,new Int32Rect(shot.Bounds.X+crop.X,shot.Bounds.Y+crop.Y,crop.Width,crop.Height),cancel);
         }
+        Task<bool> SendSelectionAsync(string action){
+            if(!CanEditCapture||!CaptureDelivery.Allows(action,captureFeatures))return Task.FromResult(false);
+            var submit=CaptureDelivery.Destination(action,this,OutputActions,PinSelectionAsync);
+            if(submit==null){
+                TranslationStatus("素材库暂不可用，截图已保留。");
+                return Task.FromResult(false);
+            }
+            var message=CaptureDelivery.Pending(action);
+            if(action!="save")return RunCaptureOutputAsync(message,submit);
+            return RunCaptureOutputAsync(message,async(image,cancel)=>{
+                bool previous=Topmost;
+                try{
+                    if(previous)Topmost=false;
+                    return await submit(image,cancel);
+                }finally{if(!closed&&previous)Topmost=true;}
+            });
+        }
+        internal Task<bool> CopyCaptureAsync(){return SendSelectionAsync("copy");}
+        internal Task<bool> SaveCaptureAsync(){return SendSelectionAsync("save");}
+        internal Task<bool> PinCaptureAsync(){return SendSelectionAsync("pin");}
+        internal Task<bool> CollectToLibraryAsync(){return SendSelectionAsync("collect");}
         async void Copy(){await CopyCaptureAsync();}
         async void Save(){await SaveCaptureAsync();}
         async void Pin(){await PinCaptureAsync();}
         async void CollectToLibrary(){await CollectToLibraryAsync();}
 
         void ReadText(bool translate){
-            if(!CanEditCapture||(translate?!captureFeatures.Translation:!captureFeatures.Ocr))return;
+            if(!CanEditCapture||!HasCaptureRegion||dragging||(translate?!captureFeatures.Translation:!captureFeatures.Ocr))return;
             if(translate){TranslateInPlace();return;}
             if(imageTranslationResult!=null){ViewFullTranslation();return;}
             Guard(()=>{
@@ -86,14 +160,14 @@ namespace QingJie {
             if(viewer==null)throw new ArgumentNullException("viewer");
             if(!CanEditCapture||captureTextViewer!=null){viewer.Close();return;}
             captureTextViewer=viewer;
-            SuspendCaptureOverlay();
             try{
+                SuspendCaptureOverlay();
                 if(PresentTextViewer!=null)PresentTextViewer(viewer);else ShowCaptureTextViewer(viewer);
                 // The output owns a frozen image now. Completing OCR ends this
                 // screenshot on every monitor; F1 can immediately start anew.
-                DetachCaptureTextViewer();Close();
+                if(!closed&&captureTextViewer==viewer){DetachCaptureTextViewer();Close();}
             }catch{
-                captureTextViewer=null;viewer.Close();
+                if(captureTextViewer==viewer){captureTextViewer=null;viewer.Close();}
                 if(!closed){ResumeCaptureOverlay();FocusCaptureOverlay();}
                 throw;
             }

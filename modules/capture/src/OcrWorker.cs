@@ -83,91 +83,96 @@ namespace QingJie {
                 if(trace!=null)trace("language-enter");
                 string language=OcrLanguagePacks.EffectiveSelectionKey;
                 if(trace!=null)trace("language-ready");
-                string key=null,verifiedKey=null;
-                Int32Rect bounds=Int32Rect.Empty;
-                bool modern=false;
-                // A second capture can start while a viewer is still recognizing a
-                // large page. A proven short translation needs no model process.
-                if(translation&&VerifiedLineOcr.MayContainShortLine(source)){
-                    modern=UsesModernEngine(language);
-                    key=CacheKey(source,language,modern,trace,cancel);
-                    var line=modern?VerifiedLineOcr.ShortSelection(source,cancel,out bounds):null;
-                    if(line!=null){
-                        // Identical ink with different uniform outer margins has
-                        // the same verified text. Store word boxes local to that ink.
-                        verifiedKey="verified-line-v2:"+(bounds.IsEmpty?key:CacheKey(line,language,modern,null,cancel));
-                        // A different screenshot may still be verifying. A finished
-                        // reading of these exact pixels needs neither worker slot.
-                        var cached=CachedReading(key,verifiedKey,bounds);
-                        if(cached!=null){cancel.ThrowIfCancellationRequested();return cached;}
-                        await shortLines.WaitAsync(cancel).ConfigureAwait(false);
-                        try{
-                            cancel.ThrowIfCancellationRequested();
-                            var saved=CachedReading(key,verifiedKey,bounds);
-                            if(saved!=null){cancel.ThrowIfCancellationRequested();return saved;}
-                            var quick=await VerifiedLineOcr.TryReadObserved(line,cancel,trace,budget).ConfigureAwait(false);
-                            cancel.ThrowIfCancellationRequested();
-                            if(quick!=null){
-                                verifiedLines.Put(verifiedKey,quick);
-                                if(trace!=null)trace("quick-complete");
-                                return PositionVerifiedLine(quick,bounds);
-                            }
-                        }finally{shortLines.Release();}
-                    }
+                bool modern=UsesModernEngine(language);
+                string key=CacheKey(source,language,modern,trace,cancel);
+                // A previously read full screenshot is independent of a busy
+                // engine in another window, just like a verified short label.
+                var cached=cache.Get(key);
+                cancel.ThrowIfCancellationRequested();
+                if(cached!=null)return cached;
+                if(translation&&modern&&VerifiedLineOcr.MayContainShortLine(source)){
+                    var quick=await ReadVerifiedLine(source,language,key,cancel,trace,budget).ConfigureAwait(false);
+                    if(quick!=null)return quick;
                 }
                 await queue.WaitAsync(cancel).ConfigureAwait(false);
                 try{
                     if(trace!=null)trace("queue-acquired");
-                    if(key==null){
-                        modern=UsesModernEngine(language);
-                        key=CacheKey(source,language,modern,trace,cancel);
-                    }
-                    var saved=CachedReading(key,verifiedKey,bounds);
+                    // Concurrent requests for the same pixels can share a
+                    // completed reading without sharing cancellation tokens.
+                    var saved=cache.Get(key);
                     cancel.ThrowIfCancellationRequested();
                     if(saved!=null)return saved;
-                    var clock=Stopwatch.StartNew();
-                    bool hasKorean=OcrLanguagePacks.HasBundledKorean;
-                    bool automaticKorean=hasKorean&&Array.IndexOf(OcrLanguagePacks.ParseSelection(language),"kor")<0;
-                    var ink=hasKorean?KoreanOcr.FindSpacedParagraph(source,cancel):null;
-                    OcrPage korean=null;
-                    if(ink!=null){
-                        if(trace!=null)trace("korean-first");
-                        korean=TryReadKorean(source,cancel,Remaining(clock,RequestTimeoutMilliseconds,RequestTimeoutMilliseconds/2),trace);
-                        string reason=null;
-                        if(korean!=null&&KoreanOcr.AccountsForParagraph(ink,korean,out reason)){
-                            cancel.ThrowIfCancellationRequested();
-                            if(trace!=null)trace("korean-complete");
-                            cache.Put(key,korean);return korean;
-                        }
-                        if(reason!=null&&trace!=null)trace("korean-rejected-"+reason);
-                    }
-                    int remaining=Remaining(clock,RequestTimeoutMilliseconds,RequestTimeoutMilliseconds);
-                    OcrPage result;
-                    try{
-                        if(remaining==0)throw new TimeoutException("文字识别超时，原图已保留。");
-                        result=RunWithWorker(source,cancel,language,modern,(name,attempt)=>StartInfo(name,modern),remaining);
-                    }catch(TimeoutException){
-                        cancel.ThrowIfCancellationRequested();
-                        var partial=KoreanOcr.ConfirmedLines(ink,korean);
-                        if(partial==null)throw;
-                        partial.Notice="部分文字已识别，其他区域识别超时。可缩小选区后重试。";
-                        if(trace!=null)trace("korean-partial-after-timeout");
-                        return partial;
-                    }
-                    if(automaticKorean&&KoreanOcr.NeedsSecondReading(source,result,cancel)){
-                        if(trace!=null)trace("korean-review");
-                        if(ink==null)korean=TryReadKorean(source,cancel,Remaining(clock,RequestTimeoutMilliseconds,RequestTimeoutMilliseconds),trace);
-                        if(korean==null){
-                            result.Notice="韩文复核未完成，可重新识别。";
-                            return result;
-                        }
-                        result=KoreanOcr.Merge(result,korean);
-                    }
+                    var page=ReadPage(source,language,modern,cancel,trace);
                     cancel.ThrowIfCancellationRequested();
-                    cache.Put(key,result);
-                    return result;
+                    // Incomplete fallbacks stay retryable. In particular a
+                    // timed-out secondary reader must not poison the cache.
+                    if(string.IsNullOrEmpty(page.Notice))cache.Put(key,page);
+                    return page;
                 }finally{queue.Release();}
             },cancel).ConfigureAwait(false);
+        }
+        static async Task<OcrPage> ReadVerifiedLine(BitmapSource source,string language,string key,CancellationToken cancel,Action<string> trace,int budget){
+            Int32Rect bounds;
+            var line=VerifiedLineOcr.ShortSelection(source,cancel,out bounds);
+            if(line==null)return null;
+            // Only the verified transcript and its ink-relative geometry are
+            // reusable across different amounts of completely uniform padding.
+            string lineKey="verified-line-v2:"+(bounds.IsEmpty?key:CacheKey(line,language,true,null,cancel));
+            var cached=PositionVerifiedLine(verifiedLines.Get(lineKey),bounds);
+            cancel.ThrowIfCancellationRequested();
+            if(cached!=null)return cached;
+            await shortLines.WaitAsync(cancel).ConfigureAwait(false);
+            try{
+                cancel.ThrowIfCancellationRequested();
+                var saved=CachedReading(key,lineKey,bounds);
+                if(saved!=null)return saved;
+                var quick=await VerifiedLineOcr.TryReadObserved(line,cancel,trace,budget).ConfigureAwait(false);
+                cancel.ThrowIfCancellationRequested();
+                if(quick==null)return null;
+                verifiedLines.Put(lineKey,quick);
+                if(trace!=null)trace("quick-complete");
+                return PositionVerifiedLine(quick,bounds);
+            }finally{shortLines.Release();}
+        }
+        static OcrPage ReadPage(BitmapSource source,string language,bool modern,CancellationToken cancel,Action<string> trace){
+            var clock=Stopwatch.StartNew();
+            int budget=RequestTimeoutMilliseconds;
+            // An explicitly selected language is already handled by the local
+            // multilingual reader. Never start the same Korean pass twice.
+            bool autoKorean=OcrLanguagePacks.HasBundledKorean&&Array.IndexOf(OcrLanguagePacks.ParseSelection(language),"kor")<0;
+            var ink=autoKorean?KoreanOcr.FindSpacedParagraph(source,cancel):null;
+            OcrPage korean=null;
+            if(ink!=null){
+                if(trace!=null)trace("korean-first");
+                korean=TryReadKorean(source,cancel,Remaining(clock,budget,budget/2),trace);
+                string reason=null;
+                if(korean!=null&&KoreanOcr.AccountsForParagraph(ink,korean,out reason)){
+                    if(trace!=null)trace("korean-complete");
+                    return korean;
+                }
+                if(reason!=null&&trace!=null)trace("korean-rejected-"+reason);
+            }
+            OcrPage result;
+            try{
+                int remaining=Remaining(clock,budget,budget);
+                if(remaining==0)throw new TimeoutException("文字识别超时，原图已保留。");
+                result=RunWithWorker(source,cancel,language,modern,(name,attempt)=>StartInfo(name,modern),remaining);
+            }catch(TimeoutException){
+                cancel.ThrowIfCancellationRequested();
+                var partial=KoreanOcr.ConfirmedLines(ink,korean);
+                if(partial==null)throw;
+                partial.Notice="部分文字已识别，其他区域识别超时。可缩小选区后重试。";
+                if(trace!=null)trace("korean-partial-after-timeout");
+                return partial;
+            }
+            if(!autoKorean||!KoreanOcr.NeedsSecondReading(source,result,cancel))return result;
+            if(ink==null){
+                if(trace!=null)trace("korean-review");
+                korean=TryReadKorean(source,cancel,Remaining(clock,budget,budget),trace);
+            }
+            if(korean!=null)return KoreanOcr.Merge(result,korean);
+            result.Notice=OcrService.WithNotice(result.Notice,"韩文复核未完成，可重新识别。");
+            return result;
         }
         static OcrPage TryReadKorean(BitmapSource source,CancellationToken cancel,int remaining,Action<string> trace){
             if(remaining<=0)return null;

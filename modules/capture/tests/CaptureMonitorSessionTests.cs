@@ -115,7 +115,7 @@ static class CaptureMonitorSessionTests {
         using(var s=new Session()){
             var left=s.Left;s.Left.Drag(s.Crop);var outside=new Point(300,210);
             left.Window.BeginPointer(outside);AppState.SyncCaptureSelection(left.Window);
-            check(left.Surface.Selection.IsEmpty&&left.Window.HasCaptureGesture&&s.Right.Window.IsCaptureOverlaySuspended,"temporary empty crop during reselection does not resume a suspended monitor");
+            check(left.Surface.Selection==s.Crop&&left.Window.HasCaptureGesture&&s.Right.Window.IsCaptureOverlaySuspended,"a press below the drag threshold retains the crop and does not resume a suspended monitor");
             left.Window.ContinuePointer(new Point(380,280));left.Window.CancelFromPointer();
             check(left.Surface.Selection==s.Crop&&!left.Window.HasCaptureGesture&&s.Right.Window.IsCaptureOverlaySuspended,"cancelling same-monitor reselection restores the committed owner without resuming siblings");
             left.Window.BeginPointer(outside);left.Window.EndPointer(new Point(380,211));

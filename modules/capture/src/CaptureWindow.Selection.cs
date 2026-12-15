@@ -8,7 +8,9 @@ namespace QingJie {
     public sealed partial class CaptureWindow {
         sealed class CaptureSceneState {
             internal Rect Selection;
-            internal Annotation[] Marks,Values;
+            // Crop changes affect membership and geometry only. Edits to a mark are
+            // separate undo entries, so a crop never clones a freehand stroke.
+            internal Annotation[] Marks;
         }
         CaptureSceneState selectionBefore;
         // Crop keyboard controls use logical coordinates, like pointer editing:
@@ -18,7 +20,7 @@ namespace QingJie {
             if(!CanEditCapture||tool!="select"||dragging||textEditor!=null||surface.EditingText!=null||SelectedAnnotation!=null||surface.Draft!=null||surface.Selection.IsEmpty)return false;
             if((modifiers&~(ModifierKeys.Control|ModifierKeys.Shift))!=0)return false;
             double step=(modifiers&ModifierKeys.Control)!=0?10:1;
-            var delta=new Vector(key==Key.Left?-step:key==Key.Right?step:0,key==Key.Up?-step:key==Key.Down?step:0);
+            var delta=ArrowDelta(key,step);
             if(delta.LengthSquared==0)return false;
             var area=surface.Selection;
             if(area.Width<3||area.Height<3||area.Left<0||area.Top<0||area.Right>surface.ActualWidth||area.Bottom>surface.ActualHeight)return false;
@@ -38,7 +40,14 @@ namespace QingJie {
             // Consume a valid arrow even at a boundary, without adding no-op
             // history entries or invalidating a still-correct translation.
             if(adjusted==area)return true;
-            var before=CaptureScene();surface.Selection=adjusted;ClearSnap();ResetTranslation();RememberScene(before);PositionTools();surface.InvalidateVisual();return true;
+            var before=CaptureScene();
+            surface.Selection=adjusted;
+            ClearSnap();
+            ResetTranslation();
+            RememberScene(before);
+            PositionTools();
+            surface.InvalidateVisual();
+            return true;
         }
         Rect VisibleAnnotationBounds(Rect area){
             var visible=Rect.Empty;
@@ -59,12 +68,80 @@ namespace QingJie {
             bool currentLeft=x==anchorX?left:x<anchorX,currentTop=y==anchorY?top:y<anchorY;
             return currentTop?(currentLeft?0:2):(currentLeft?6:4);
         }
-        CaptureSceneState CaptureScene(){return new CaptureSceneState {Selection=surface.Selection,Marks=surface.Marks.ToArray(),Values=surface.Marks.Select(CopyAnnotation).ToArray()};}
-        void RestoreScene(CaptureSceneState scene){
-            surface.Selection=scene.Selection;surface.Marks.Clear();
-            for(int i=0;i<scene.Marks.Length;i++){RestoreAnnotation(scene.Marks[i],scene.Values[i]);surface.Marks.Add(scene.Marks[i]);}
-            ResetTranslation();SelectText(null);last=null;
+        CaptureSceneState CaptureScene(){
+            return new CaptureSceneState {Selection=surface.Selection,Marks=surface.Marks.ToArray()};
         }
+
+        void RestoreScene(CaptureSceneState scene){
+            if(surface.Selection!=scene.Selection)ResetTranslation();
+            surface.Selection=scene.Selection;
+            surface.Marks.Clear();
+            foreach(var mark in scene.Marks)surface.Marks.Add(mark);
+            SelectText(null);
+            last=null;
+        }
+
+        bool SelectCurrentScreen(){
+            if(dragging||textEditor!=null||surface.ActualWidth<3||surface.ActualHeight<3)return false;
+            var full=new Rect(0,0,surface.ActualWidth,surface.ActualHeight);
+            if(surface.Selection==full)return true;
+            var before=CaptureScene();
+            surface.Selection=full;
+            ClearSnap();
+            ResetTranslation();
+            SelectText(null);
+            RememberScene(before);
+            PositionTools();
+            surface.InvalidateVisual();
+            return true;
+        }
+
+        bool BeginCropAction(PointerAction action,ModifierKeys modifiers){
+            selectionBefore=CaptureScene();
+            SelectText(null);
+            if(action==PointerAction.NewCrop){
+                if(oldSelection.IsEmpty)UpdateSnap(down);else ClearSnap();
+                snap.Begin(down,(modifiers&ModifierKeys.Control)!=0);
+                snapHover.Clear();
+                surface.HoverSelection=Rect.Empty;
+                // Until the pointer crosses the drag threshold the crop still
+                // owns its pixels, marks and any pending translation.
+                last=null;
+            }
+            StartPointerAction(action);
+            return true;
+        }
+
+        void UpdateCropAction(Point pointer){
+            var viewport=new Rect(0,0,surface.ActualWidth,surface.ActualHeight);
+            Point p=CaptureAnnotationGeometry.Clamp(pointer,viewport);
+            Rect area=oldSelection;
+            if(pointerAction==PointerAction.NewCrop){
+                if(!snap.Move(p))return;
+                surface.Marks.Clear();
+                area=Geometry.FromPoints(down,p);
+            }else if(pointerAction==PointerAction.MoveCrop){
+                area.Offset(Geometry.Clamp(p.X-down.X,-area.Left,viewport.Right-area.Right),
+                            Geometry.Clamp(p.Y-down.Y,-area.Top,viewport.Bottom-area.Bottom));
+            }else{
+                // Apply pointer displacement to the pressed edge. A tap within
+                // the wider edge hit area must keep the original pixel bounds.
+                var delta=pointer-down;
+                var first=oldSelection.TopLeft;
+                var second=oldSelection.BottomRight;
+                if(resize==0||resize==6||resize==7)first.X+=delta.X;
+                if(resize==0||resize==1||resize==2)first.Y+=delta.Y;
+                if(resize==2||resize==3||resize==4)second.X+=delta.X;
+                if(resize==4||resize==5||resize==6)second.Y+=delta.Y;
+                area=Geometry.FromPoints(CaptureAnnotationGeometry.Clamp(first,viewport),
+                                         CaptureAnnotationGeometry.Clamp(second,viewport));
+            }
+            if(area==surface.Selection)return;
+            if(translationCancel!=null||translationJob!=null||surface.TranslationImage!=null||captureTranslatedText!=null)
+                ResetTranslation();
+            surface.Selection=area;
+        }
+
         void RememberScene(CaptureSceneState before){
             if(before==null||before.Selection==surface.Selection&&before.Marks.SequenceEqual(surface.Marks))return;
             RememberChange(new AnnotationChange {SceneBefore=before,SceneAfter=CaptureScene()});
@@ -86,13 +163,7 @@ namespace QingJie {
         }
         void CancelCaptureStep(){
             if(textEditor!=null){CancelText();return;}
-            if(dragging){
-                if(shapeDrag!=null)RestoreAnnotation(shapeDrag,shapeBefore);
-                if(textDrag!=null)RestoreAnnotation(textDrag,textDragBefore);
-                if(selectionBefore!=null)RestoreScene(selectionBefore);
-                shapeDrag=null;shapeBefore=null;shapeHandle=-1;textDrag=null;textDragBefore=null;textResize=-1;
-                selectionBefore=null;selectingNew=false;surface.Draft=null;dragging=false;surface.ReleaseMouseCapture();PositionTools();surface.InvalidateVisual();return;
-            }
+            if(dragging){CancelPointerAction();return;}
             if(SelectedAnnotation!=null){SelectText(null);last=null;SetTool("select");return;}
             if(tool!="select"){SetTool("select");return;}
             if(!surface.Selection.IsEmpty){var before=CaptureScene();surface.Selection=Rect.Empty;surface.Marks.Clear();ResetTranslation();RememberScene(before);PositionTools();surface.InvalidateVisual();return;}

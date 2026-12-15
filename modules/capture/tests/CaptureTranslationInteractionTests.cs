@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -7,6 +8,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Automation;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -103,8 +105,89 @@ internal static class CaptureTranslationInteractionTests {
             }
         }
     }
+    sealed class PendingTranslation {
+        internal string Source,Target,Provider;
+        internal CancellationToken Token;
+        internal readonly TaskCompletionSource<string[]> Reply=new TaskCompletionSource<string[]>();
+    }
+    static async Task CheckRequestOwnership(Action<bool,string> check){
+        string previous=AppState.Settings.TranslationProvider;
+        var image=Pixels();
+        var requests=new List<PendingTranslation>();
+        CaptureWindow win=null;
+        try{
+            AppState.Settings.TranslationProvider="tencent";
+            win=new CaptureWindow(new Snapshot{Image=image,Bounds=new System.Drawing.Rectangle(-240,0,240,120)},null,
+                new CaptureFeatures{Ocr=true,Translation=true,SmartSelection=false});
+            var surface=Field<ScreenshotSurface>(win,"surface");
+            surface.Measure(new Size(240,120));surface.Arrange(new Rect(0,0,240,120));surface.Selection=new Rect(13,11,120,60);
+            var button=Field<Button>(win,"translateButton");
+            var status=Field<TextBlock>(win,"translationStatus");
+            var more=(Button)LogicalTreeHelper.FindLogicalNode(win,"CaptureMore");
+            Action<string,string> choose=(name,label)=>{
+                var menu=more.ContextMenu.Items.OfType<MenuItem>().Single(item=>item.Name==name);
+                var choice=menu.Items.OfType<MenuItem>().Single(item=>item.Header.ToString().StartsWith(label,StringComparison.Ordinal));
+                choice.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            };
+            int reads=0,layouts=0;
+            win.ReadCaptureOcr=(pixels,token)=>Task.FromResult(SingleLine(++reads==1?"Landscape":"Portrait"));
+            win.TranslateCaptureText=(texts,token,target,provider)=>{
+                var request=new PendingTranslation{Source=texts.Single(),Token=token,Target=target,Provider=provider};
+                requests.Add(request);
+                return request.Reply.Task;
+            };
+            win.RenderCaptureTranslation=(pixels,regions,values,token)=>{
+                layouts++;
+                return Task.FromResult(new ImageTranslationResult{Image=pixels,Transcript=values.Single()});
+            };
+
+            Click(button);await Until(()=>requests.Count==1,"initial translation request");
+            check(requests[0].Source=="Landscape"&&requests[0].Target=="zh"&&requests[0].Provider=="tencent",
+                "the first request uses the selected crop and default translation service");
+            choose("CaptureLanguage","英文");await Until(()=>requests.Count==2,"pending request retargeted");
+            check(requests[0].Token.IsCancellationRequested&&requests[1].Target=="en"&&requests[1].Provider=="tencent"&&reads==1,
+                "changing language during translation cancels the old request and reuses the recognized crop");
+            choose("CaptureProvider","Google");await Until(()=>requests.Count==3,"pending request rerouted");
+            check(requests[1].Token.IsCancellationRequested&&requests[2].Provider=="google"&&requests[2].Target=="en"&&
+                requests[2].Source=="Landscape"&&reads==1&&AppState.Settings.TranslationProvider=="tencent",
+                "changing service restarts translation for this screenshot without changing global preferences");
+            var moved=new Rect(14,11,120,60);
+            check(win.AdjustCropWithKeyboard(Key.Right,ModifierKeys.None)&&surface.Selection==moved&&requests[2].Token.IsCancellationRequested,
+                "moving the selection by one pixel cancels the old provider request even at the same crop size");
+            Click(button);await Until(()=>requests.Count==4,"translation of moved crop");
+            check(reads==2&&requests[3].Source=="Portrait"&&requests[3].Provider=="google"&&requests[3].Target=="en",
+                "a new crop gets fresh OCR while keeping the chosen language and screenshot service");
+            requests[0].Reply.SetResult(new[]{"旧译文"});
+            requests[1].Reply.SetException(new InvalidOperationException("obsolete failure"));
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            check(layouts==0&&surface.TranslationImage==null&&status.Text.Contains("Google")&&status.Text.Contains("英文")&&
+                !requests[3].Token.IsCancellationRequested&&Field<CancellationTokenSource>(win,"translationCancel")!=null,
+                "late success and failure from superseded requests cannot replace the active progress state");
+            var outside=new Point(205,90);
+            check(win.BeginPointer(outside)&&surface.Selection==moved,"pressing outside without dragging keeps the translating region valid");
+            requests[3].Reply.SetResult(new[]{"Portrait translated"});
+            await Until(()=>surface.ShowTranslation&&Field<CancellationTokenSource>(win,"translationCancel")==null,"moved crop committed");
+            win.EndPointer(outside);
+            check(!win.HasCaptureGesture&&surface.ShowTranslation&&surface.Selection==moved,"a result completed during a stray press remains available on release");
+            var committed=Field<ImageTranslationResult>(win,"imageTranslationResult");
+            check(layouts==1&&surface.TranslationBounds==moved&&committed.Transcript=="Portrait translated"&&
+                Field<string>(win,"imageTranslationProvider")=="google"&&Field<string>(win,"imageTranslationTarget")=="en"&&
+                Bytes(committed.Image).SequenceEqual(Bytes(new CroppedBitmap(image,new Int32Rect(14,11,120,60)))),
+                "only the latest target, service and exact source pixels reach the translated image");
+            requests[2].Reply.SetResult(new[]{"Landscape translated"});
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            check(layouts==1&&surface.ShowTranslation&&ReferenceEquals(committed,Field<ImageTranslationResult>(win,"imageTranslationResult"))&&
+                ReferenceEquals(surface.TranslationImage,committed.Image)&&surface.TranslationBounds==moved,
+                "the old crop replying last cannot overwrite the visible result");
+        }finally{
+            if(win!=null)win.Close();
+            foreach(var request in requests)request.Reply.TrySetCanceled();
+            AppState.Settings.TranslationProvider=previous;
+        }
+    }
     internal static async Task Run(Action<bool,string> check){
         CheckSingleCommands(check);
+        await CheckRequestOwnership(check);
         var sources=new[]{new TranslationRegion{Text="AI"},new TranslationRegion{Text="Save changes."}};
         check(CaptureWindow.FirstTranslatedLine(sources,new[]{"AI","保存更改。\n第二行"})=="保存更改。","preview skips a preserved acronym and shows translated content rather than a status label");
         check(CaptureWindow.FirstTranslatedLine(sources,new[]{"AI",new string('字',51)+"😀结尾"})==new string('字',51)+"…","a clipped preview cannot split a surrogate pair");
@@ -123,6 +206,11 @@ internal static class CaptureTranslationInteractionTests {
         var slot=(SemaphoreSlim)typeof(ImageTranslation).GetField("renderSlot",BindingFlags.NonPublic|BindingFlags.Static).GetValue(null);bool ownsSlot=false;
         try{
             Click(button);check(iconAction("正在翻译 · 点击取消")&&button.IsEnabled&&Field<CancellationTokenSource>(win,"translationCancel")!=null&&!surface.ShowTranslation,"capture advertises a cancellable request immediately; source remains visible");
+            var opening=Field<TextBlock>(win,"translationStatus");
+            check(reads==0&&opening.Visibility==Visibility.Visible&&
+                opening.Inlines.OfType<System.Windows.Documents.Run>().Any(r=>r.Text=="正在本机识别文字")&&
+                opening.Inlines.OfType<System.Windows.Documents.Hyperlink>().Any(link=>link.Inlines.OfType<System.Windows.Documents.Run>().Any(r=>r.Text=="取消")),
+                "the Translate button shows recognition progress and cancellation before the first OCR call");
             await Until(()=>firstStarted.Task.IsCompleted,"OCR entry");
             target(1);check(reads==1&&!firstToken.IsCancellationRequested&&Field<string>(win,"translationTarget")=="en","changing target during cold OCR keeps the same worker and request");
             check(readCrop.IsFrozen&&readCrop.PixelWidth==120&&readCrop.PixelHeight==60&&Bytes(readCrop).SequenceEqual(expected),"OCR receives exactly the selected source pixels at their true origin");

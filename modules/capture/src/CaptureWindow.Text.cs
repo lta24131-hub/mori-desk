@@ -1,6 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -8,67 +6,20 @@ using System.Windows.Media;
 
 namespace QingJie {
     public sealed partial class CaptureWindow {
-        sealed class AnnotationChange {
-            internal Annotation Mark,Before,After;
-            internal int Index;
-            internal CaptureSceneState SceneBefore,SceneAfter;
-        }
-        readonly Stack<AnnotationChange> annotationUndo=new Stack<AnnotationChange>();
-        readonly Stack<AnnotationChange> annotationRedo=new Stack<AnnotationChange>();
         Annotation editingText,textDrag,textDragBefore;
         Point textInsertionPoint;
         string textEditorColor;
         int textResize=-1;
         Rect oldTextBounds,oldTextFrame;
 
-        static Annotation CopyAnnotation(Annotation a){return new Annotation {Kind=a.Kind,ArrowStyle=a.ArrowStyle,Start=a.Start,End=a.End,Color=a.Color,Width=a.Width,Text=a.Text,TextWrapWidth=a.TextWrapWidth,Points=new List<Point>(a.Points),Mosaic=a.Mosaic};}
-        static void RestoreAnnotation(Annotation a,Annotation value){a.Kind=value.Kind;a.ArrowStyle=value.ArrowStyle;a.Start=value.Start;a.End=value.End;a.Color=value.Color;a.Width=value.Width;a.Text=value.Text;a.TextWrapWidth=value.TextWrapWidth;a.Points=new List<Point>(value.Points);a.Mosaic=value.Mosaic;}
-        static bool SameAnnotation(Annotation a,Annotation b){return a.Kind==b.Kind&&a.ArrowStyle==b.ArrowStyle&&a.Start==b.Start&&a.End==b.End&&a.Color==b.Color&&a.Width==b.Width&&a.Text==b.Text&&a.TextWrapWidth==b.TextWrapWidth&&a.Points.SequenceEqual(b.Points);}
-        void RememberAnnotation(Annotation mark,Annotation before,Annotation after,int index){
-            RememberChange(new AnnotationChange {Mark=mark,Before=before,After=after,Index=index});
-        }
-        void RememberChange(AnnotationChange change){
-            wheelHistory=null;annotationUndo.Push(change);
-            // History retains annotation deltas, not screenshot-sized bitmaps or copies
-            // of every pen stroke. Keep even a long editing session bounded.
-            if(annotationUndo.Count>100){var keep=annotationUndo.Take(100).Reverse().ToArray();annotationUndo.Clear();foreach(var savedChange in keep)annotationUndo.Push(savedChange);}
-            annotationRedo.Clear();redo.Clear();
-            RefreshCaptureToolbarHistory();
-        }
-        void RecordAnnotationAdded(Annotation mark){RememberAnnotation(mark,null,CopyAnnotation(mark),surface.Marks.IndexOf(mark));}
-        void RecordAnnotationEdit(Annotation mark,Annotation before){if(!SameAnnotation(mark,before))RememberAnnotation(mark,before,CopyAnnotation(mark),surface.Marks.IndexOf(mark));}
-        void ApplyAnnotationChange(AnnotationChange change,bool forward){
-            if(change.SceneBefore!=null){RestoreScene(forward?change.SceneAfter:change.SceneBefore);return;}
-            var value=forward?change.After:change.Before;
-            if(value==null)surface.Marks.Remove(change.Mark);
-            else {RestoreAnnotation(change.Mark,value);if(!surface.Marks.Contains(change.Mark))surface.Marks.Insert(Math.Min(change.Index,surface.Marks.Count),change.Mark);}
-        }
-        void UndoAnnotation(){
-            ResetStrokeWheel();FinishShapeGesture();FinishTextGesture();
-            if(annotationUndo.Count>0){var change=annotationUndo.Pop();ApplyAnnotationChange(change,false);annotationRedo.Push(change);}
-            SelectText(null);last=null;PositionTools();surface.InvalidateVisual();
-        }
-        void RedoAnnotation(){
-            ResetStrokeWheel();FinishShapeGesture();FinishTextGesture();
-            if(annotationRedo.Count>0){var change=annotationRedo.Pop();ApplyAnnotationChange(change,true);wheelHistory=null;annotationUndo.Push(change);}
-            SelectText(null);last=null;PositionTools();surface.InvalidateVisual();
-        }
-        void ClearAnnotationHistory(){ResetStrokeWheel();annotationUndo.Clear();annotationRedo.Clear();redo.Clear();SelectText(null);}
         void ClearTextState(){
-            shapeDrag=null;shapeBefore=null;selectionBefore=null;textDrag=null;textDragBefore=null;dragging=false;surface.ReleaseMouseCapture();
-            if(textEditor!=null)overlay.Children.Remove(textEditor);textEditor=null;editingText=null;surface.EditingText=null;ClearAnnotationHistory();
+            ReleasePointerAction();
+            if(textEditor!=null)RemoveTextEditor();
+            ClearAnnotationHistory();
         }
-        void SelectText(Annotation mark){
-            surface.SelectedAnnotation=null;
-            var previous=surface.SelectedText;surface.SelectedText=mark;
-            if(mark!=null)last=mark;else if(last==previous)last=null;
-            UpdateWidth();surface.InvalidateVisual();
-        }
-        Annotation HitText(Point point){
-            if(surface.Selection.IsEmpty||!surface.Selection.Contains(point))return null;
-            for(int i=surface.Marks.Count-1;i>=0;i--){var mark=surface.Marks[i];if(mark.Kind!="text")continue;var bounds=mark.Bounds;bounds.Inflate(4,4);if(bounds.Contains(point))return mark;}
-            return surface.SelectedText!=null&&ScreenshotSurface.TextFrame(surface.SelectedText).Contains(point)?surface.SelectedText:null;
-        }
+
+        void SelectText(Annotation mark){SelectMark(mark);}
+
         int HitTextHandle(Point point){
             if(surface.SelectedText==null)return -1;
             var bounds=ScreenshotSurface.TextFrame(surface.SelectedText);var handles=ScreenshotSurface.Handles(bounds);int found=-1;
@@ -79,23 +30,21 @@ namespace QingJie {
             for(int i=0;i<handles.Length;i++){double distance=(handles[i]-point).LengthSquared;if(distance<closest){closest=distance;found=i;}}
             return found;
         }
-        Cursor TextPointerCursor(Point point){
-            if(textDrag!=null)return textResize>=0?ResizeCursor(textResize):Cursors.SizeAll;
-            // The screenshot's existing resize targets keep precedence at its edges.
-            if(HitSelectionHandle(point)>=0)return null;
-            var top=TopAnnotation(point);if(top!=null&&top.Kind!="text")return null;
-            int handle=HitTextHandle(point);if(handle>=0)return ResizeCursor(handle);
-            return HitText(point)!=null?Cursors.SizeAll:null;
+
+        void BeginCaptionAction(Annotation mark,int handle,int clicks){
+            SelectMark(mark);
+            if(clicks>=2&&handle<0){
+                StartText(mark.Start,mark);
+                return;
+            }
+            textDrag=mark;
+            textDragBefore=CopyAnnotation(mark);
+            oldTextBounds=mark.Bounds;
+            oldTextFrame=ScreenshotSurface.TextFrame(mark);
+            textResize=handle;
+            StartPointerAction(PointerAction.Caption);
         }
-        bool BeginTextPointer(Point point,int clickCount){
-            if(HitSelectionHandle(point)>=0)return false;
-            var top=TopAnnotation(point);if(top!=null&&top.Kind!="text")return false;
-            var body=HitText(point);int handle=clickCount>=2&&body!=null?-1:HitTextHandle(point);var mark=handle>=0?surface.SelectedText:body;if(mark==null)return false;
-            SelectText(mark);
-            if(clickCount>=2&&handle<0){StartText(mark.Start,mark);return true;}
-            textDrag=mark;textDragBefore=CopyAnnotation(mark);oldTextBounds=mark.Bounds;oldTextFrame=ScreenshotSurface.TextFrame(mark);textResize=handle;dragging=true;
-            HideTools();surface.CaptureMouse();UpdateBrushCursor(point);return true;
-        }
+
         Point ClampTextOrigin(Point point,Rect bounds){
             var area=surface.Selection;
             return new Point(Geometry.Clamp(point.X,area.Left,Math.Max(area.Left,area.Right-bounds.Width)),Geometry.Clamp(point.Y,area.Top,Math.Max(area.Top,area.Bottom-bounds.Height)));
@@ -151,8 +100,10 @@ namespace QingJie {
         static bool TextResizeFits(Rect bounds,Rect area){return bounds.Left>=area.Left-.001&&bounds.Top>=area.Top-.001&&bounds.Right<=area.Right+.001&&bounds.Bottom<=area.Bottom+.001;}
         void FinishTextGesture(){
             if(textDrag==null)return;
-            var mark=textDrag;var before=textDragBefore;textDrag=null;textDragBefore=null;textResize=-1;dragging=false;surface.ReleaseMouseCapture();
-            RecordAnnotationEdit(mark,before);PositionTools();UpdateWidth();surface.InvalidateVisual();
+            var mark=textDrag;
+            var before=textDragBefore;
+            ReleasePointerAction();
+            CommitMarkMotion(mark,before);
         }
         void StartText(Point point){StartText(point,null);}
         // WPF's native TextBoxView reserves two DIPs on each side of its text for the caret.
@@ -198,39 +149,82 @@ namespace QingJie {
             double y=Geometry.Clamp(textInsertionPoint.Y,surface.Selection.Top,Math.Max(surface.Selection.Top,surface.Selection.Bottom-height));
             Canvas.SetTop(textEditor,y);
         }
-        void RemoveTextEditor(){overlay.Children.Remove(textEditor);textEditor=null;editingText=null;surface.EditingText=null;Focus();}
+
+        void RemoveTextEditor(){
+            var editor=textEditor;
+            textEditor=null;
+            editingText=null;
+            surface.EditingText=null;
+            overlay.Children.Remove(editor);
+            if(!closed)Focus();
+        }
+
         void CommitText(){
             if(textEditor==null)return;
             var mark=editingText;
-            if(!string.IsNullOrWhiteSpace(textEditor.Text)){
-                var before=mark!=null?CopyAnnotation(mark):null;
+            if(string.IsNullOrWhiteSpace(textEditor.Text)){
+                if(mark!=null)RemoveAnnotation(mark);
+                mark=null;
+            }else if(mark==null||mark.Text!=textEditor.Text||mark.Color!=textEditorColor||
+                     Math.Abs(mark.TextFontSize-textEditor.FontSize)>.001){
+                // Reopening and closing a label without typing must not move it
+                // or change its wrapping if the crop has since been adjusted.
+                var before=mark==null?null:CopyAnnotation(mark);
                 if(mark==null)mark=new Annotation {Kind="text"};
-                mark.Text=textEditor.Text;mark.Start=new Point(textInsertionPoint.X,Canvas.GetTop(textEditor));mark.Width=textEditor.FontSize/5;mark.Color=textEditorColor;mark.TextWrapWidth=(double)textEditor.Tag;
+                mark.Text=textEditor.Text;
+                mark.Start=new Point(textInsertionPoint.X,Canvas.GetTop(textEditor));
+                mark.Width=textEditor.FontSize/5;
+                mark.Color=textEditorColor;
+                mark.TextWrapWidth=(double)textEditor.Tag;
                 mark.Start=ClampTextOrigin(mark.Start,mark.Bounds);
-                if(before==null){surface.Marks.Add(mark);RecordAnnotationAdded(mark);}else RecordAnnotationEdit(mark,before);
-            }else if(mark!=null){RememberAnnotation(mark,CopyAnnotation(mark),null,surface.Marks.IndexOf(mark));surface.Marks.Remove(mark);mark=null;}
-            RemoveTextEditor();SelectText(mark);PositionTools();surface.InvalidateVisual();
+                if(before==null){
+                    surface.Marks.Add(mark);
+                    RecordAnnotationAdded(mark);
+                }else RecordAnnotationEdit(mark,before);
+            }
+            RemoveTextEditor();
+            SelectMark(mark);
+            PositionTools();
             ValidateCaptureTextBounds();
         }
+
         internal bool ValidateCaptureTextBounds(){
             if(surface.Selection.IsEmpty)return true;
             foreach(var mark in surface.Marks){if(mark.Kind!="text")continue;var bounds=mark.Bounds;var area=surface.Selection;area.Inflate(.5,.5);if(!area.Contains(bounds)){TranslationStatus("文字超出选区，请扩大选区或缩小字号后再完成。");return false;}}
             if(translationStatus.Text=="文字超出选区，请扩大选区或缩小字号后再完成。"){translationStatus.Text="";translationStatus.Visibility=Visibility.Collapsed;PositionTools();}
             return true;
         }
-        void CancelText(){if(textEditor==null)return;var mark=editingText;RemoveTextEditor();SelectText(mark);PositionTools();surface.InvalidateVisual();}
-        void DeleteSelectedText(){var mark=surface.SelectedText;if(mark==null)return;RememberAnnotation(mark,CopyAnnotation(mark),null,surface.Marks.IndexOf(mark));surface.Marks.Remove(mark);SelectText(null);PositionTools();surface.InvalidateVisual();}
+
+        void CancelText(){
+            if(textEditor==null)return;
+            var mark=editingText;
+            RemoveTextEditor();
+            SelectMark(mark);
+            PositionTools();
+        }
+
         void ApplyAnnotationColor(string color){
             if(!CanEditCapture)return;
-            if(textEditor!=null){textEditorColor=color;textEditor.Foreground=Ui.Brush(color);}
-            else if(SelectedAnnotation!=null){var mark=SelectedAnnotation;var before=CopyAnnotation(mark);mark.Color=color;RecordAnnotationEdit(mark,before);}
-            else {AppState.Settings.Color=color;AppState.Settings.Save();}
+            ResetStrokeWheel();
+            if(textEditor!=null){
+                textEditorColor=color;
+                textEditor.Foreground=Ui.Brush(color);
+            }else if(SelectedAnnotation!=null){
+                var mark=SelectedAnnotation;
+                if(mark.Color==color)return;
+                var before=CopyAnnotation(mark);
+                mark.Color=color;
+                RecordAnnotationEdit(mark,before);
+            }else{
+                AppState.Settings.Color=color;
+                QueueStrokeSettings();
+            }
             UpdateCapturePropertyPresentation();
             surface.InvalidateVisual();
         }
+
         void ChangeSelectedTextSize(double difference){
-            var mark=surface.SelectedText;if(mark==null)return;var before=CopyAnnotation(mark);mark.Width=Geometry.Clamp(mark.TextFontSize+difference,16,250)/5;
-            mark.Start=ClampTextOrigin(mark.Start,mark.Bounds);RecordAnnotationEdit(mark,before);UpdateWidth();surface.InvalidateVisual();
+            if(surface.SelectedText!=null)AdjustCaptureSize(0,difference,false);
         }
     }
 }
