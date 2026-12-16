@@ -1,4 +1,4 @@
-param([switch]$Test,[switch]$CaptureTests,[string]$OutputDirectory='dist',[string]$ScrollCaptureDirectory,[string]$FileConversionDirectory,[string]$ShellPreviewDirectory,[string]$OcrEngineDirectory)
+param([switch]$Test,[switch]$CaptureTests,[string]$OutputDirectory='dist',[string]$ScrollCaptureDirectory,[string]$FileConversionDirectory,[string]$ShellPreviewDirectory,[string]$OcrEngineDirectory,[string]$TranslatorEngineDirectory)
 $ErrorActionPreference='Stop'
 $suiteRoot=$PSScriptRoot
 & "$suiteRoot\modules\capture\data\Get-CompactOcrLexicon.ps1" -Check
@@ -50,6 +50,15 @@ if($OcrEngineDirectory){
 }else{
  if(Test-Path -LiteralPath (Join-Path $output 'ocr-engine')){throw 'An old OCR engine is present. Use a fresh output directory.'}
  Write-Warning 'Modern OCR omitted from this development build. Release packaging requires -OcrEngineDirectory.'
+}
+$translatorTarget=Join-Path $output 'translator-engine'
+if($TranslatorEngineDirectory){
+ . (Join-Path $suiteRoot 'modules\translator-engine\Validate-Component.ps1')
+ Copy-TranslatorComponent $TranslatorEngineDirectory $translatorTarget
+ $resources+='/resource:'+(Join-Path $translatorTarget 'component.json')+',QingJie.VerifiedTranslatorManifest.json'
+}else{
+ if(Test-Path -LiteralPath $translatorTarget){throw 'An old translator engine is present. Use a fresh output directory.'}
+ Write-Warning 'Local translation omitted from this development build. Release packaging requires -TranslatorEngineDirectory.'
 }
 $compilerArgs=@('/nologo','/target:winexe','/main:MoriDesk.Entry','/platform:x64','/optimize+','/codepage:65001',('/out:'+$output+'\Mori.exe'),('/win32icon:'+$suiteRoot+'\assets\mori.ico'),('/win32manifest:'+$suiteRoot+'\modules\library\app.manifest'))+$resources+$refs+$sources
 # A response file avoids Windows' command-line limit as the suite grows.

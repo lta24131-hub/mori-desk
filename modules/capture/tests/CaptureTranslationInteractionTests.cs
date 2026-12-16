@@ -142,10 +142,11 @@ internal static class CaptureTranslationInteractionTests {
             };
 
             Click(button);await Until(()=>requests.Count==1,"initial translation request");
-            check(requests[0].Source=="Landscape"&&requests[0].Target=="zh"&&requests[0].Provider=="tencent",
+            string expected=LocalTranslation.Bundled?"local":"tencent";
+            check(requests[0].Source=="Landscape"&&requests[0].Target=="zh"&&requests[0].Provider==expected,
                 "the first request uses the selected crop and default translation service");
             choose("CaptureLanguage","英文");await Until(()=>requests.Count==2,"pending request retargeted");
-            check(requests[0].Token.IsCancellationRequested&&requests[1].Target=="en"&&requests[1].Provider=="tencent"&&reads==1,
+            check(requests[0].Token.IsCancellationRequested&&requests[1].Target=="en"&&requests[1].Provider==expected&&reads==1,
                 "changing language during translation cancels the old request and reuses the recognized crop");
             choose("CaptureProvider","Google");await Until(()=>requests.Count==3,"pending request rerouted");
             check(requests[1].Token.IsCancellationRequested&&requests[2].Provider=="google"&&requests[2].Target=="en"&&

@@ -23,6 +23,8 @@ $buildPath=if([IO.Path]::IsPathRooted($BuildDirectory)){$BuildDirectory}else{Joi
 Assert-ShellPreviewComponent (Join-Path $buildPath 'shell-preview')
 . (Join-Path $suiteRoot 'modules\ocr-engine\Validate-Component.ps1')
 Assert-OcrComponent (Join-Path $buildPath 'ocr-engine')
+. (Join-Path $suiteRoot 'modules\translator-engine\Validate-Component.ps1')
+Assert-TranslatorManifestResource (Join-Path $buildPath 'translator-engine') (Join-Path $buildPath 'Mori.exe')
 function Assert-NoMachineSecrets([string]$PathToCheck){
  $privateFiles=@(Get-ChildItem -LiteralPath $PathToCheck -Force -File -Recurse | Where-Object { $_.Name -like 'local-connection.js*' -or $_.Name -like 'local-key.txt*' -or $_.Name -eq 'github-token.dat' -or $_.Name -eq 'pairing.json' })
  if($privateFiles.Count -gt 0){throw 'This build contains a machine pairing key or a pairing temporary file. Use a fresh build directory to package a release.'}
@@ -99,6 +101,8 @@ Copy-Item -LiteralPath (Join-Path $buildPath 'symspell') -Destination $payload -
 Assert-ShellPreviewComponent (Join-Path $payload 'shell-preview')
 Copy-OcrComponent (Join-Path $buildPath 'ocr-engine') (Join-Path $payload 'ocr-engine')
 Assert-OcrComponent (Join-Path $payload 'ocr-engine')
+Copy-TranslatorComponent (Join-Path $buildPath 'translator-engine') (Join-Path $payload 'translator-engine')
+Assert-TranslatorManifestResource (Join-Path $payload 'translator-engine') (Join-Path $payload 'Mori.exe')
 if($IncludeExperimentalFileConversion){
  $conversionPayload=Join-Path $payload 'file-conversion'
  Copy-Item -LiteralPath $conversionSource -Destination $conversionPayload -Recurse

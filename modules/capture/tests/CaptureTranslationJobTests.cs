@@ -7,9 +7,35 @@ using QingJie;
 
 internal static class CaptureTranslationJobTests {
     internal static async Task Run(Action<bool,string> check){
+        CheckLocalTranslation(check);
         await CheckDeadline(check);
         await CheckBatchRetry(check);
         await CheckEcho(check);
+    }
+
+    static void CheckLocalTranslation(Action<bool,string> check){
+        check(LocalTranslation.ForCapture("offline")=="offline"&&LocalTranslation.ForCapture("google")=="google",
+            "choosing the bilingual pack or Google still selects it for a capture");
+        check(LocalTranslation.ForCapture("tencent")==(LocalTranslation.Bundled?"local":"tencent"),
+            "only the build with a paired inventory selects multilingual inference by default");
+        var source=new[]{"Example phrase"};
+        check(Translation.ImageCacheKey(source,"zh","local")!=Translation.ImageCacheKey(source,"zh","tencent")&&
+              Translation.ImageCacheKey(source,"zh","local")!=Translation.ImageCacheKey(source,"en","local"),
+              "a web response and a different target cannot satisfy a local capture");
+        var answers=LocalTranslation.Parse("{\"translations\":[\"早上好\",\"欢迎\"]}",2);
+        check(answers.SequenceEqual(new[]{"早上好","欢迎"}),"local response keeps region order");
+        foreach(var input in new[]{"","{}","{\"translations\":[\"缺少\"]}","{\"translations\":[\"第一行\",\" \"]}"}){
+            bool failed=false;
+            try{LocalTranslation.Parse(input,2);}catch(System.IO.InvalidDataException){failed=true;}
+            check(failed,"reject an incomplete local response");
+        }
+        check(LocalTranslation.DeviceVocabulary("Bluetooth loudspeakers","Bluetooth 音频盒子")=="蓝牙音箱"&&
+              LocalTranslation.DeviceVocabulary("Bluetooth adapter","Bluetooth 适配器")=="蓝牙适配器"&&
+              LocalTranslation.DeviceVocabulary("Sound effects","声音盒子")=="声音盒子",
+              "product terminology requires matching source words");
+        check(Translation.ExactScreenshotCommand("Sign out","zh","local")=="退出登录"&&
+              Translation.ExactScreenshotCommand("Sign out later","zh","local")==null,
+              "account menu commands do not override sentences");
     }
 
     static async Task CheckDeadline(Action<bool,string> check){

@@ -1,0 +1,68 @@
+[
+  {
+    "File": "python.zip",
+    "Url": "https://www.python.org/ftp/python/3.13.12/python-3.13.12-embed-amd64.zip",
+    "Bytes": 10941233,
+    "Sha256": "76f238f606250c87c6beac75dccd35ee99070a13490555936abb6cb64ecce3d0"
+  },
+  {
+    "File": "ctranslate2.zip",
+    "Url": "https://files.pythonhosted.org/packages/c2/fc/a9e9e0ce1c0a29bc4c17bf56ccb4274293c0bbb2b8aae561727d82fcb0ca/ctranslate2-4.8.2-cp313-cp313-win_amd64.whl",
+    "Bytes": 19222061,
+    "Sha256": "399c20a7336b6358f69ce3c615e090eabc08f29735a079fd1ac1e464119e0861"
+  },
+  {
+    "File": "sentencepiece.zip",
+    "Url": "https://files.pythonhosted.org/packages/09/fa/d2d6369257fd2f0de616b1c7110b73fab409ef61b14f1b9e0010ed325914/sentencepiece-0.2.2-cp313-cp313-win_amd64.whl",
+    "Bytes": 1247987,
+    "Sha256": "74f0ee601047c0c12a783088b51be4e6214a62ecd9e02278c477433cd16e0ed9"
+  },
+  {
+    "File": "numpy.zip",
+    "Url": "https://files.pythonhosted.org/packages/f3/ec/100f2b1794ede74a9b3d7ec6b9736927f56713414c1dfe19ab6c383494bf/numpy-2.5.3-cp313-cp313-win_amd64.whl",
+    "Bytes": 12560965,
+    "Sha256": "71cad2b2a7451ab79d8f5e71b453485b6775963d5cf794179144a7463fe6e8ec"
+  },
+  {
+    "File": "pyyaml.zip",
+    "Url": "https://files.pythonhosted.org/packages/97/c9/39d5b874e8b28845e4ec2202b5da735d0199dbe5b8fb85f91398814a9a46/pyyaml-6.0.3-cp313-cp313-win_amd64.whl",
+    "Bytes": 154090,
+    "Sha256": "79005a0d97d5ddabfeeea4cf676af11e647e41d81c9a7722a193022accdb6b7c"
+  },
+  {
+    "File": "py3langid.whl",
+    "Url": "https://files.pythonhosted.org/packages/69/2d/0eeff2727c970b1d553be70d15ba2d84e3830696c09a79d954c5ae3d5212/py3langid-0.4.0-py3-none-any.whl",
+    "Bytes": 4600605,
+    "Sha256": "c25bd038147951ba3a89efe9ec12cc7d2116cb6f311ff8af84ade398a8bc0616"
+  },
+  {
+    "File": "m2m/config.json",
+    "Url": "https://huggingface.co/jncraton/m2m100_418M-ct2-int8/resolve/7c1b2620a4e58dacecbd8bf89cfd6da7eb9eb7b0/config.json",
+    "Bytes": 189,
+    "Sha256": "4244772990e30069563e3ddfb4ad6dc95bdfd2ac3de667ea8858c9b0a8433fa8"
+  },
+  {
+    "File": "m2m/model.bin",
+    "Url": "https://huggingface.co/jncraton/m2m100_418M-ct2-int8/resolve/7c1b2620a4e58dacecbd8bf89cfd6da7eb9eb7b0/model.bin",
+    "Bytes": 490667713,
+    "Sha256": "d6703dd9f920ff896e45c3d97b490761bed5944937b90bbe6a7245f5652542d4"
+  },
+  {
+    "File": "m2m/README.md",
+    "Url": "https://huggingface.co/jncraton/m2m100_418M-ct2-int8/resolve/7c1b2620a4e58dacecbd8bf89cfd6da7eb9eb7b0/README.md",
+    "Bytes": 4603,
+    "Sha256": "1fd660f130aedc5ecf1796b47ab47d43d3c4b36541f5387b7adb3df75cb5dfdb"
+  },
+  {
+    "File": "m2m/sentencepiece.bpe.model",
+    "Url": "https://huggingface.co/jncraton/m2m100_418M-ct2-int8/resolve/7c1b2620a4e58dacecbd8bf89cfd6da7eb9eb7b0/sentencepiece.bpe.model",
+    "Bytes": 2423393,
+    "Sha256": "d8f7c76ed2a5e0822be39f0a4f95a55eb19c78f4593ce609e2edbc2aea4d380a"
+  },
+  {
+    "File": "m2m/shared_vocabulary.json",
+    "Url": "https://huggingface.co/jncraton/m2m100_418M-ct2-int8/resolve/7c1b2620a4e58dacecbd8bf89cfd6da7eb9eb7b0/shared_vocabulary.json",
+    "Bytes": 2796509,
+    "Sha256": "7eb5d0ff184c6095c7c10f9911c0aea492250abd12854f9c3d787c64b1c6397e"
+  }
+]

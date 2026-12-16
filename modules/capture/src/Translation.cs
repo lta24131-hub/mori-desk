@@ -21,7 +21,7 @@ namespace QingJie {
         public static string Provider {get{return AppState.Settings.TranslationProvider=="offline"?"offline":AppState.Settings.TranslationProvider=="google"?"google":"tencent";}}
         public static string ProviderName {get{return Provider=="offline"?"离线中英翻译":Provider=="google"?"Google 翻译":"腾讯翻译";}}
         public static string ProgressText {get{return Provider=="offline"?"正在本机翻译 · 不联网…":"正在翻译 · 只发送识别文字…";}}
-        static string ResolveProvider(string value){value=value??Provider;if(value!="tencent"&&value!="google"&&value!="offline")throw new ArgumentException("未知翻译服务。");return value;}
+        static string ResolveProvider(string value){value=value??Provider;if(value!="tencent"&&value!="google"&&value!="offline"&&value!="local")throw new ArgumentException("未知翻译服务。");return value;}
         static string ProviderCacheKey(string provider){provider=ResolveProvider(provider);return provider=="offline"?provider+":"+OfflinePacks.CacheIdentity:provider;}
         static HttpClient CreateClient(){
             ServicePointManager.SecurityProtocol|=SecurityProtocolType.Tls12;
@@ -118,6 +118,8 @@ namespace QingJie {
                 Add("Paste as plain text","粘贴为纯文本");Add("Clear selection","清除选择");
                 Add("Open file location","打开文件位置");Add("Fit to window","适应窗口");
                 Add("Check for updates","检查更新");Add("Show in folder","在文件夹中显示");
+                Add("Sign in","登录");Add("Sign out","退出登录");Add("Sign up","注册");
+                Add("Log in","登入");Add("Log out","登出");
             }
             static void Add(string en,string zh){
                 En.Add(zh,en);
@@ -145,10 +147,10 @@ namespace QingJie {
         // context. Give common senses there; selected prose keeps its provider.
         internal static string StandaloneWordMeaning(string word,string target,string provider){
             string meaning;
-            return target=="zh"&&provider=="tencent"&&word!=null&&StandaloneWords.Meanings.TryGetValue(word,out meaning)?meaning:null;
+            return target=="zh"&&(provider=="tencent"||provider=="local")&&word!=null&&StandaloneWords.Meanings.TryGetValue(word,out meaning)?meaning:null;
         }
         internal static string ExactScreenshotCommand(string label,string target,string provider){
-            if(provider!="tencent"||(target!="zh"&&target!="en")||string.IsNullOrEmpty(label)||label.Length>32)return null;
+            if((provider!="tencent"&&provider!="local")||(target!="zh"&&target!="en")||string.IsNullOrEmpty(label)||label.Length>32)return null;
             string suffix=label.EndsWith("…",StringComparison.Ordinal)?"…":label.EndsWith("...",StringComparison.Ordinal)?"...":"";
             string key=suffix.Length==0?label:label.Substring(0,label.Length-suffix.Length);
             string value;if(!(target=="zh"?CommandLabels.Zh:CommandLabels.En).TryGetValue(key,out value))return null;
@@ -170,7 +172,7 @@ namespace QingJie {
             TargetLanguage(targetLanguage);
             if(texts.All(t=>PreserveImageRegion(t,targetLanguage)))return texts.ToArray();
             provider=ResolveProvider(provider);string key=ImageCacheKey(texts,targetLanguage,provider);var saved=cache.Get(key);if(saved!=null)return saved;
-            var result=await TranslateImageCore(texts,cancel,(batch,language,token)=>TranslateMany(batch,token,language,targetLanguage,provider),targetLanguage,CreateImageEchoRetry(provider,targetLanguage),provider=="offline"?500:40);
+            var result=await TranslateImageCore(texts,cancel,(batch,language,token)=>TranslateMany(batch,token,language,targetLanguage,provider),targetLanguage,CreateImageEchoRetry(provider,targetLanguage),provider=="offline"||provider=="local"?500:40);
             cancel.ThrowIfCancellationRequested();if(CanCacheImageTranslation(texts,result,targetLanguage))cache.Put(key,result);return result;
         }
         internal static bool PreserveImageRegion(string text,string target){
@@ -481,9 +483,11 @@ namespace QingJie {
             cancel.ThrowIfCancellationRequested();TargetLanguage(targetLanguage);
             if(texts==null||texts.Count==0||texts.Any(string.IsNullOrWhiteSpace))throw new InvalidOperationException("请先选择要翻译的文字。");
             if(texts.Count>500||texts.Any(t=>t.Length>10000))throw new InvalidOperationException("文字区域太大，请分区域翻译。");
+            provider=ResolveProvider(provider);
+            if(provider=="local")return await LocalTranslation.Translate(texts,targetLanguage,cancel);
+            if(provider=="offline")return await OfflineTranslation.Translate(texts,targetLanguage,cancel);
+            if(provider=="google")return await TranslateIndependentRegions(texts,cancel,(text,token)=>GoogleTranslation.Translate(text,targetLanguage,token,requests));
             var result=new List<string>();
-            if(ResolveProvider(provider)=="offline")return await OfflineTranslation.Translate(texts,targetLanguage,cancel);
-            if(ResolveProvider(provider)=="google")return await TranslateIndependentRegions(texts,cancel,(text,token)=>GoogleTranslation.Translate(text,targetLanguage,token,requests));
             for(int offset=0;offset<texts.Count;){
                 cancel.ThrowIfCancellationRequested();var batch=new List<string>();int length=0;
                 while(offset<texts.Count&&batch.Count<40&&(batch.Count==0||length+texts[offset].Length<=10000)){length+=texts[offset].Length;batch.Add(texts[offset++]);}

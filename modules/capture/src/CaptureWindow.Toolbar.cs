@@ -186,9 +186,10 @@ namespace QingJie {
                 }
                 captureMoreMenu.Items.Add(languages);
                 var services=new MenuItem {Name="CaptureProvider",Header="本次翻译服务"};
-                foreach(string id in new[]{"offline","tencent","google"}){
+                foreach(string id in new[]{"local","offline","tencent","google"}){
+                    if(id=="local"&&!LocalTranslation.Bundled)continue;
                     string key=id;
-                    var item=new MenuItem{Header=ProviderTitle(key)+(key=="offline"?" · 中英双向":" · 在线"),IsCheckable=true};
+                    var item=new MenuItem{Header=ProviderTitle(key)+(key=="local"?" · 已内置":key=="offline"?" · 中英双向":" · 在线发送文字"),IsCheckable=true};
                     services.SubmenuOpened+=(s,e)=>{
                         item.IsChecked=key==SelectedProvider;
                         item.IsEnabled=key!="offline"||OfflinePacks.Installed!=null;

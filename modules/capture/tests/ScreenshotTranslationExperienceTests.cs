@@ -20,6 +20,7 @@ internal static class ScreenshotTranslationExperienceTests {
     static OcrPage Fixture(){var page=new OcrPage();page.Words.Add(new WordBox{Text="Please open your file.",Box=new Rect(10,10,180,30),Line=0});OcrService.IndexText(page);return page;}
     internal static async Task Run(Action<bool,string> check){
         await BackgroundRendering(check);await PreparationCancellation(check);await ReaderTranslationRecognitionTests.Run(check);await SelectedTextFeedback(check);
+        await CaptureProviderLifetime(check);
         var source=Solid(255,255,255);var output=Solid(0,200,0);var page=Fixture();
         var viewer=new TextWindow(source,"zh",(image,token)=>Task.FromResult(page)){ShowInTaskbar=false};
         var button=Field<Button>(viewer,"translatePicture");var picture=Field<Image>(viewer,"picture");var status=Field<Border>(viewer,"statusCard");var transcript=Field<TextBox>(viewer,"result");
@@ -77,6 +78,84 @@ internal static class ScreenshotTranslationExperienceTests {
             pendingImage=new TaskCompletionSource<string[]>();Click(button);await Tick();Click(button);pendingImage.SetResult(new[]{"旧整图译文"});await Tick();
             check(transcript.Text=="仅所选文字"&&Field<Button>(viewer,"copyResult").IsEnabled,"cancel image also preserves previously completed selected text for copying");
         }finally{viewer.Close();}
+    }
+    // Exercise the two actual reader handoffs with synthetic pixels. No native
+    // screenshot, visible window, provider, clipboard or saved settings needed.
+    static async Task CaptureProviderLifetime(Action<bool,string> check){
+        string saved=AppState.Settings.TranslationProvider;
+        var translated=new ImageTranslationResult{Image=Solid(20,80,120),Transcript="请打开文件。"};
+        try{
+            AppState.Settings.TranslationProvider="tencent";
+            var old=new TextWindow(Solid(255,255,255),"zh",Fixture(),translated,"google");
+            try{check(Field<ImageTranslationResult>(old,"imageTranslation")==null,
+                "a historical result alone cannot override the user's active provider");}
+            finally{old.Close();}
+            foreach(bool completed in new[]{false,true}){
+                var source=Solid(255,255,255);
+                var editor=new CaptureWindow(new Snapshot{Image=source,Bounds=new System.Drawing.Rectangle(0,0,200,60)},null,
+                    new CaptureFeatures{SmartSelection=false});
+                TextWindow reader=null;
+                var pendingImage=new TaskCompletionSource<string[]>();
+                var pendingText=new TaskCompletionSource<string>();
+                try{
+                    var surface=((Grid)editor.Content).Children.OfType<ScreenshotSurface>().Single();
+                    surface.Measure(new Size(200,60));surface.Arrange(new Rect(0,0,200,60));surface.Selection=new Rect(0,0,200,60);
+                    editor.PresentTextViewer=window=>reader=window;
+                    var menu=((Button)LogicalTreeHelper.FindLogicalNode(editor,"CaptureMore")).ContextMenu;
+                    var services=menu.Items.OfType<MenuItem>().Single(item=>item.Name=="CaptureProvider");
+                    services.Items.OfType<MenuItem>().Single(item=>item.Header.ToString().StartsWith("Google",StringComparison.Ordinal))
+                        .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                    var page=Fixture();
+                    if(completed){
+                        editor.ReadCaptureOcr=(pixels,token)=>Task.FromResult(page);
+                        editor.TranslateCaptureText=(texts,token,target,provider)=>Task.FromResult(new[]{translated.Transcript});
+                        editor.RenderCaptureTranslation=(pixels,regions,values,token)=>Task.FromResult(translated);
+                        Click((Button)LogicalTreeHelper.FindLogicalNode(editor,"CaptureTranslate"));
+                        var timer=System.Diagnostics.Stopwatch.StartNew();
+                        while(!surface.ShowTranslation&&timer.ElapsedMilliseconds<4000)await Task.Delay(10);
+                        check(surface.ShowTranslation,"the synthetic screenshot has a completed translation before opening the reader");
+                    }
+                    menu.Items.OfType<MenuItem>().Single(item=>item.Name=="CaptureOcr").RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                    check(reader!=null&&AppState.Settings.TranslationProvider=="tencent","opening the reader keeps the temporary provider local");
+                    var original=Field<TextBox>(reader,"original");
+                    var answer=Field<TextBox>(reader,"result");
+                    var selected=Field<Button>(reader,"translateSelection");
+                    if(completed){
+                        check(ReferenceEquals(Field<ImageTranslationResult>(reader,"imageTranslation"),translated)&&
+                            ReferenceEquals(Field<OcrPage>(reader,"page"),page)&&answer.Text==translated.Transcript,
+                            "the reader reuses this capture's completed result and OCR even when its service differs from settings");
+                    }else original.Text=page.Text;
+                    original.SelectAll();
+                    string textProvider=null,imageProvider=null;
+                    reader.TranslateText=(text,token,target,provider)=>{textProvider=provider;return Task.FromResult("已选译文");};
+                    Click(selected);
+                    check(textProvider=="google"&&answer.Text=="已选译文","selected text uses the explicit capture service with a completed result or raw OCR");
+                    if(!completed)continue;
+
+                    Target(reader,"en");
+                    CancellationToken imageToken=CancellationToken.None,textToken=CancellationToken.None;
+                    reader.PrepareImage=(p,regions,token)=>Task.FromResult(new[]{p.Text});
+                    reader.TranslateImage=(texts,token,target,provider)=>{imageToken=token;imageProvider=provider;return pendingImage.Task;};
+                    reader.TranslateText=(text,token,target,provider)=>{textToken=token;textProvider=provider;return pendingText.Task;};
+                    Click(Field<Button>(reader,"translatePicture"));Click(selected);
+                    check(imageProvider=="google"&&textProvider=="google"&&textToken.CanBeCanceled&&imageToken.CanBeCanceled,
+                        "changing the target preserves this capture's provider for image and selection requests");
+                    AppState.Settings.TranslationProvider="offline";AppState.ProviderChanged();
+                    check(imageToken.IsCancellationRequested&&textToken.IsCancellationRequested&&
+                        Field<CancellationTokenSource>(reader,"imageRequest")==null&&Field<CancellationTokenSource>(reader,"selectionRequest")==null,
+                        "an explicit settings change cancels both requests without automatically sending text again");
+                    pendingText.SetResult("过期译文");pendingImage.SetResult(new[]{"过期译图"});await Tick();
+                    check(answer.Text==""&&Field<BitmapSource>(reader,"translatedImage")==null,
+                        "late replies from a former temporary service stay discarded");
+                    reader.TranslateText=(text,token,target,provider)=>{textProvider=provider;return Task.FromResult("离线结果");};
+                    Click(selected);
+                    check(textProvider=="offline"&&answer.Text=="离线结果","the next explicit request honors the new global offline selection");
+                }finally{
+                    if(reader!=null)reader.Close();else editor.Close();
+                    pendingText.TrySetCanceled();pendingImage.TrySetCanceled();
+                }
+            }
+        }finally{AppState.Settings.TranslationProvider=saved;}
     }
     static async Task SelectedTextFeedback(Action<bool,string> check){
         var viewer=new TextWindow(Solid(255,255,255),"zh",Fixture(),null,null);

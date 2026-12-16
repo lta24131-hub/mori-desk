@@ -10,6 +10,10 @@
 /modules/library/src/Program.cs -text -eol whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 # Third-party notice inventories authenticate original bytes, including endings.
 /modules/shell-preview/licenses/** -text -eol -whitespace
+/modules/translator-engine/licenses/** -text -eol -whitespace
+/modules/translator-engine/worker.py text eol=lf
+/modules/translator-engine/sources.json text eol=lf
+/modules/translator-engine/THIRD-PARTY-NOTICES.md text eol=lf
 /modules/shell-preview/icons/** -text -eol -whitespace
 # Archived regression recipes authenticate original source bytes and line endings.
 /tests/compatibility/** -text -eol whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

@@ -153,7 +153,8 @@ namespace QingJie {
                 // Recognition already completed even if the provider or bitmap layout did
                 // not. Hand off only this exact crop's OCR; do not start a second worker.
                 var knownPage=recognizedSelection==surface.Selection?recognizedPage:null;
-                OpenCaptureTextViewer(new TextWindow(surface.Export(false,false),translationTarget,knownPage,null,null,allowTranslation:captureFeatures.Translation,allowPin:captureFeatures.Pin));
+                OpenCaptureTextViewer(new TextWindow(surface.Export(false,false),translationTarget,knownPage,null,null,
+                    allowTranslation:captureFeatures.Translation,allowPin:captureFeatures.Pin,captureProvider:SelectedProvider));
             });
         }
         internal void OpenCaptureTextViewer(TextWindow viewer){

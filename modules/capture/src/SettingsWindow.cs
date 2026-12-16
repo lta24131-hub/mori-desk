@@ -41,9 +41,29 @@ namespace QingJie {
             IsVisibleChanged+=(s,e)=>{if(!IsVisible)AppState.ShortcutRecorder=null;};
             panel.Children.Add(new Border {Height=1,Background=Ui.Brush("#EBEFED"),Margin=new Thickness(0,18,0,16)});
             panel.Children.Add(new TextBlock {Text="翻译服务",FontSize=16,FontWeight=FontWeights.SemiBold,Foreground=Ui.Ink});
-            var provider=new ComboBox {FontSize=13,Margin=new Thickness(0,10,0,8),Name="TranslationProvider"};provider.Items.Add("腾讯翻译 · 国内直连");provider.Items.Add("Google 翻译 · 使用系统网络 / 代理");provider.Items.Add("离线翻译 · 中文 ↔ 英文");provider.SelectedIndex=Translation.Provider=="offline"?2:Translation.Provider=="google"?1:0;panel.Children.Add(provider);
-            var providerStatus=new TextBlock {Text="只发送文字，不上传图片。Google 需要能访问谷歌；沿用现有系统代理，不自动更换线路。",FontSize=12,Foreground=Ui.Brush("#718078"),TextWrapping=TextWrapping.Wrap};panel.Children.Add(providerStatus);
-            panel.Children.Add(Ui.TextButton("应用翻译服务",()=>{string selected=provider.SelectedIndex==2?"offline":provider.SelectedIndex==1?"google":"tencent",previous=AppState.Settings.TranslationProvider;try{AppState.Settings.TranslationProvider=selected;AppState.Settings.SaveChecked();if(previous!=selected)AppState.ProviderChanged();providerStatus.Text="当前："+Translation.ProviderName+"。输入、截图及所选文字统一使用此服务。"+(selected=="offline"?"仅本机处理，请先安装下方离线包；失败时也不会联网。":"网页接口可能限流，失败时不会自动改用另一家。");}catch(Exception ex){AppState.Settings.TranslationProvider=previous;providerStatus.Text="保存失败："+ex.Message;}}));
+            var provider=new ComboBox {FontSize=13,Margin=new Thickness(0,10,0,8),Name="TranslationProvider"};
+            provider.Items.Add(LocalTranslation.Bundled?"本机多语截图 · 其他翻译使用腾讯":"腾讯翻译 · 国内直连");
+            provider.Items.Add("Google 翻译 · 使用系统网络 / 代理");
+            provider.Items.Add("离线翻译 · 中文 ↔ 英文");
+            provider.SelectedIndex=Translation.Provider=="offline"?2:Translation.Provider=="google"?1:0;
+            panel.Children.Add(provider);
+            Func<string> serviceInfo=()=>{
+                if(Translation.Provider=="offline")return "中英离线包需要单独下载。翻译只在本机进行。";
+                if(Translation.Provider=="google")return "截图识别在本机完成，只向 Google 发送文字，沿用系统网络设置。";
+                return LocalTranslation.Bundled
+                    ?"框选后直接在本机翻译，无需下载语言包。截图工具栏的「更多」可临时切换服务。输入翻译等功能仍会向腾讯发送文字。"
+                    :"只向腾讯发送文字，截图保留在本机。";
+            };
+            var providerStatus=new TextBlock {Text=serviceInfo(),FontSize=12,Foreground=Ui.Brush("#718078"),TextWrapping=TextWrapping.Wrap};
+            panel.Children.Add(providerStatus);
+            panel.Children.Add(Ui.TextButton("应用翻译服务",()=>{
+                string selected=provider.SelectedIndex==2?"offline":provider.SelectedIndex==1?"google":"tencent";
+                string previous=AppState.Settings.TranslationProvider;
+                try{AppState.Settings.TranslationProvider=selected;AppState.Settings.SaveChecked();}
+                catch(Exception ex){AppState.Settings.TranslationProvider=previous;providerStatus.Text="保存失败："+ex.Message;return;}
+                if(previous!=selected)AppState.ProviderChanged();
+                providerStatus.Text="已应用。"+serviceInfo();
+            }));
             panel.Children.Add(new Border {Height=1,Background=Ui.Brush("#EBEFED"),Margin=new Thickness(0,18,0,16)});
             offline=new OfflinePackPanel();panel.Children.Add(offline);
             panel.Children.Add(new Border {Height=1,Background=Ui.Brush("#EBEFED"),Margin=new Thickness(0,18,0,16)});

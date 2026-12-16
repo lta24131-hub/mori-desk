@@ -98,9 +98,9 @@ namespace QingJie {
             }
         }
         string captureProvider;
-        string SelectedProvider {get{return captureProvider??Translation.Provider;}}
+        string SelectedProvider {get{return captureProvider??LocalTranslation.ForCapture(Translation.Provider);}}
         static string ProviderTitle(string key){
-            return key=="offline"?"离线翻译":key=="google"?"Google 翻译":"腾讯翻译";
+            return key=="local"?"本机多语翻译":key=="offline"?"离线翻译":key=="google"?"Google 翻译":"腾讯翻译";
         }
         void UseCaptureProvider(string key){
             if(!CanEditCapture||SelectedProvider==key)return;
@@ -194,8 +194,12 @@ namespace QingJie {
                 AddAction("复制原文",CopyOriginal);
                 AddAction("查看原文",()=>ReadText(false));
             }
-            if(SelectedProvider!="offline"&&translationJob!=null&&OfflinePacks.Installed!=null)
-                AddAction("改用离线翻译",()=>UseCaptureProvider("offline"));
+            if(translationJob!=null){
+                if(LocalTranslation.Bundled&&SelectedProvider!="local")
+                    AddAction("本机多语翻译",()=>UseCaptureProvider("local"));
+                if(SelectedProvider!="offline"&&OfflinePacks.Installed!=null)
+                    AddAction("中英离线翻译",()=>UseCaptureProvider("offline"));
+            }
             AddAction("改译"+(translationTarget=="zh"?"英文":"中文"),()=>{ChangeCaptureTarget(translationTarget=="zh"?"en":"zh");if(translationCancel==null&&surface.TranslationImage==null)TranslateInPlace();});
             ShowStatus();
         }
@@ -249,7 +253,7 @@ namespace QingJie {
             if(imageTranslationResult==null||imageTranslationPage==null||imageTranslationSource==null||imageTranslationTarget!=translationTarget||imageTranslationProvider!=SelectedProvider)return;
             // Transfer the completed image/result into an independent window.
             var source=imageTranslationSource;var page=imageTranslationPage;var translated=imageTranslationResult;string target=imageTranslationTarget,provider=imageTranslationProvider;
-            Guard(()=>OpenCaptureTextViewer(new TextWindow(source,target,page,translated,provider,allowTranslation:captureFeatures.Translation,allowPin:captureFeatures.Pin)));
+            Guard(()=>OpenCaptureTextViewer(new TextWindow(source,target,page,translated,provider,allowTranslation:captureFeatures.Translation,allowPin:captureFeatures.Pin,captureProvider:SelectedProvider)));
         }
         bool Current(CancellationTokenSource request,Rect area,string provider){
             return !closed&&translationCancel==request&&!request.IsCancellationRequested&&
@@ -305,7 +309,7 @@ namespace QingJie {
                         }
                         var job=translationJob;
                         ShowStage(CapturePhase.Translating);
-                        int timeout=provider=="offline"?120000:Math.Min(90000,22000+1000*job.Count);
+                        int timeout=provider=="offline"||provider=="local"?120000:Math.Min(90000,22000+1000*job.Count);
                         values=await CaptureDeadline.Run(t=>job.Run(TranslateCaptureText,()=>{
                             if(Current(request,area,provider)&&job.Completed<job.Count)ShowStage(CapturePhase.Translating);
                         },t),request.Token,timeout);

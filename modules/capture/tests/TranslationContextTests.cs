@@ -261,6 +261,7 @@ namespace QingJie {
     public static class AppState {public static RegressionSettings Settings{get{throw new InvalidOperationException("Real app state is forbidden in this runner.");}}}
     public static class OfflinePacks {public static string CacheIdentity{get{throw new InvalidOperationException("Offline packs are forbidden in this runner.");}}}
     public static class OfflineTranslation {public static Task<string[]> Translate(System.Collections.Generic.IList<string> texts,string target,CancellationToken token){throw new InvalidOperationException("Offline inference is forbidden in this runner.");}}
+    public static class LocalTranslation {public static Task<string[]> Translate(System.Collections.Generic.IList<string> texts,string target,CancellationToken token){throw new InvalidOperationException("Local model access is forbidden in this runner.");}}
     public static class GoogleTranslation {public static Task<string> Translate(string text,string target,CancellationToken token,SemaphoreSlim slots){throw new InvalidOperationException("Google requests are forbidden in this runner.");}}
     public static class Geometry {public static bool IsHangul(char c){return c>=0xAC00&&c<=0xD7AF;}}
     public static class OcrLanguagePacks {public static bool IsScript(char c,string language){return language=="jpn"?(c>=0x3040&&c<=0x30FF):language=="rus"?(c>=0x0400&&c<=0x04FF):language=="ara"?(c>=0x0600&&c<=0x06FF):language=="tha"?(c>=0x0E00&&c<=0x0E7F):false;}}

@@ -51,7 +51,8 @@ namespace QingJie {
         bool preferTranslationOcr;
         readonly bool allowTranslation,allowPin;
         CancellationTokenSource imageRequest,selectionRequest;
-        string translationTarget;
+        string translationTarget,captureProvider;
+        string SelectedProvider {get{return captureProvider??Translation.Provider;}}
         Task<OcrPage> ocrTask;
         OcrPage page;
         bool closed,selectingImage,draggingText,showTranslated,showingImageTranscript,fitMode=true;
@@ -61,9 +62,13 @@ namespace QingJie {
         public TextWindow(BitmapSource source,string targetLanguage="zh",bool allowTranslation=true,bool allowPin=true):this(source,targetLanguage,OcrService.Read,allowTranslation,allowPin,OcrWorker.ReadForTranslation){}
         // A capture's partial image result already owns OCR and complete text.
         // Reusing them must not start another recognition or translation request.
-        internal TextWindow(BitmapSource source,string targetLanguage,OcrPage knownPage,ImageTranslationResult knownTranslation,string provider,bool allowTranslation=true,bool allowPin=true):this(source,targetLanguage,allowTranslation,allowPin){
+        internal TextWindow(BitmapSource source,string targetLanguage,OcrPage knownPage,ImageTranslationResult knownTranslation,string provider,bool allowTranslation=true,bool allowPin=true,string captureProvider=null):this(source,targetLanguage,allowTranslation,allowPin){
+            // Only a live screenshot can carry an explicit service choice. A
+            // saved result's provider identifies its origin, not permission to
+            // send new selections there. Keep both independent of preferences.
+            if(allowTranslation)this.captureProvider=captureProvider;
             if(knownPage!=null){page=knownPage;ocrTask=Task.FromResult(knownPage);original.Text=knownPage.Text;ClearStatus();}
-            if(allowTranslation&&knownTranslation!=null&&provider==Translation.Provider)ApplyImageTranslation(knownTranslation,true);
+            if(allowTranslation&&knownTranslation!=null&&provider==SelectedProvider)ApplyImageTranslation(knownTranslation,true);
         }
         internal TextWindow(BitmapSource source,string targetLanguage,Func<BitmapSource,CancellationToken,Task<OcrPage>> recognize,bool allowTranslation=true,bool allowPin=true,Func<BitmapSource,CancellationToken,Task<OcrPage>> recognizeForTranslation=null) {
             this.recognize=recognize;this.recognizeForTranslation=recognizeForTranslation;
@@ -246,7 +251,7 @@ namespace QingJie {
         async void ToggleImageTranslation(){
             if(closed||!allowTranslation)return;
             if(imageRequest!=null){ResetImageTranslation(false);return;}if(translatedImage!=null){showTranslated=!showTranslated;picture.Source=Displayed;RefreshTranslationAction();HighlightSelected();ImageTranslationStatus();return;}
-            var request=CancellationTokenSource.CreateLinkedTokenSource(cancel.Token);imageRequest=request;string target=translationTarget,provider=Translation.Provider;translationFailed=false;RefreshTranslationAction();
+            var request=CancellationTokenSource.CreateLinkedTokenSource(cancel.Token);imageRequest=request;string target=translationTarget,provider=SelectedProvider;translationFailed=false;RefreshTranslationAction();
             try{
                 status.Text="";statusCard.Visibility=Visibility.Collapsed;
                 var text=await EnsureReaderOcr(true,request.Token);request.Token.ThrowIfCancellationRequested();if(closed||text.Words.Count==0)return;
@@ -257,13 +262,13 @@ namespace QingJie {
                         var input=await PrepareImage(text,regions,request.Token);request.Token.ThrowIfCancellationRequested();
                         translated=await TranslateImage(input,request.Token,target,provider);
                     }
-                    if(closed||imageRequest!=request||request.IsCancellationRequested||translationTarget!=target||Translation.Provider!=provider)return;
+                    if(closed||imageRequest!=request||request.IsCancellationRequested||translationTarget!=target||SelectedProvider!=provider)return;
                     readyTranslations=translated;imageTranslationActions.Visibility=Visibility.Visible;
                     // Do not steal a text selection or replace its own translation.
                     if(CanSuggestTranscript)ShowImageTranscript();
                 }
                 var rendered=await RenderImage(image,regions,readyTranslations,request.Token);
-                if(!closed&&imageRequest==request&&!request.IsCancellationRequested&&translationTarget==target&&Translation.Provider==provider)ApplyImageTranslation(rendered,false);
+                if(!closed&&imageRequest==request&&!request.IsCancellationRequested&&translationTarget==target&&SelectedProvider==provider)ApplyImageTranslation(rendered,false);
             }
             catch(OperationCanceledException){if(!closed&&imageRequest==request&&!request.IsCancellationRequested){translationFailed=true;Status("翻译超时，原图保留。");}}catch(Exception ex){if(!closed&&imageRequest==request){translationFailed=true;if(readyTranslations!=null&&CanSuggestTranscript)ShowImageTranscript();Status(readyTranslations!=null?"译文已保留，可查看完整译文或重试图片排版。":ex.Message);}}
             finally{if(imageRequest==request){imageRequest=null;if(!closed)RefreshTranslationAction();}request.Dispose();}
@@ -307,7 +312,12 @@ namespace QingJie {
             translatedImage=null;showTranslated=false;picture.Source=image;RefreshTranslationAction();ClearStatus();HighlightSelected();
         }
         void ChangeTarget(string language){translationTarget=Translation.TargetLanguage(language);ResetImageTranslation(true);}
-        void RefreshProvider(){ChangeTarget(translationTarget);}
+        void RefreshProvider(){
+            // An explicit settings change invalidates both in-flight requests.
+            // Wait for a new user action before sending text to the new service.
+            if(captureProvider!=null)captureProvider=LocalTranslation.ForCapture(Translation.Provider);
+            ChangeTarget(translationTarget);
+        }
         internal void CorrectRegion(int index,string text){
             var corrected=OcrCorrection.Apply(page,index,text);
             ChangeTarget(translationTarget);page=corrected;ocrTask=Task.FromResult(corrected);original.Text=corrected.Text;
@@ -334,10 +344,10 @@ namespace QingJie {
             string selected=original.SelectedText;if(string.IsNullOrWhiteSpace(selected))return;
             showingImageTranscript=false;ResetSelectedTranslation();
             var request=CancellationTokenSource.CreateLinkedTokenSource(cancel.Token);selectionRequest=request;RefreshSelectionAction();
-            string target=translationTarget,provider=Translation.Provider,error=null;
+            string target=translationTarget,provider=SelectedProvider,error=null;
             try{
                 string translated=await TranslateText(Translation.ImageTranslationInput(selected),request.Token,target,provider);
-                if(closed||selectionRequest!=request||request.IsCancellationRequested||translationTarget!=target||Translation.Provider!=provider)return;
+                if(closed||selectionRequest!=request||request.IsCancellationRequested||translationTarget!=target||SelectedProvider!=provider)return;
                 resultHeading.Text="所选译文";result.Text=translated;copyResult.IsEnabled=true;resultCard.Visibility=Visibility.Visible;
             }catch(OperationCanceledException){if(!request.IsCancellationRequested)error="请求超时，请重试。";}
             catch(Exception ex){error=ex.Message;}
