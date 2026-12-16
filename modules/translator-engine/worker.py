@@ -14,7 +14,9 @@ from py3langid.langid import LanguageIdentifier, MODEL_FILE
 import ctranslate2
 import sentencepiece
 
-MODEL = ROOT / "models" / "m2m"
+# Windows builds of SentencePiece open filenames through a narrow API.
+# Keep the directory Unicode in Python and pass ASCII paths to native code.
+MODEL = Path("models") / "m2m"
 MAX_REQUEST = 400000
 MAX_REPLY = 1048576
 MAX_PIECES = 160
@@ -123,6 +125,7 @@ class Translator:
 
 
 def serve():
+    os.chdir(ROOT)
     engine = None
     while True:
         raw = sys.stdin.buffer.readline(MAX_REQUEST + 1)

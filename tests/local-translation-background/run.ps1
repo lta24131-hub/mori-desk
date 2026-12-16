@@ -26,7 +26,9 @@ if (!$CompileOnly) {
         if (!(Test-Path -LiteralPath (Join-Path $build $file) -PathType Leaf)) { throw "Missing component: $file" }
     }
 }
-$bin = Join-Path $output 'bin'
+# Exercise native tokenization and inference below a non-ASCII Windows path.
+# Build the name from code points so Windows PowerShell 5.1 reads it too.
+$bin = Join-Path $output ('bin ' + [char]0x6D4B + [char]0x8BD5)
 New-Item -ItemType Directory -Path $bin | Out-Null
 Copy-Item -LiteralPath "$build\Mori.exe" -Destination $bin
 $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
